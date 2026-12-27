@@ -104,3 +104,9 @@ test('amounts and ingredients split and join without losing anything', async () 
   eq([j('as needed', 'mustard'), j('2 cups', ''), j('', 'salt')], ['mustard, as needed', '', 'salt']); eq([u('2 tsp', 'cup'), u('', 'tbsp'), u('1/2', 'cup'), u('As needed', 'can'), u('1 1/2 lb', 'cup')], ['2 cups', '1 tbsp', '1/2 cup', '1 can', '1 1/2 cups']);
   eq([P('mustard, as needed'), P('a few basil leaves').name], [{ q: null, u: '', name: 'mustard' }, 'basil leaves']);
 });
+test('sizes and packages', async () => {
+  const { sizeOf, packs, best } = await import('../src/kroger.js');
+  eq(['16 oz', '1 lb', '1/2 gal', '12 pk / 12 fl oz', '8 bottles / 16.9 fl oz', '1 each', 'family size'].map(x => sizeOf(x)?.q ?? null), [16, 16, 64, 144, 135.2, 1, null]);
+  eq([packs([{ q: 1.5, u: 'lb' }], sizeOf('1 lb'), true), packs([{ q: 1.5, u: 'lb' }], sizeOf('1 lb')), packs([{ q: 3, u: '' }], sizeOf('1 each')), packs([{ q: 2, u: 'can' }], sizeOf('15 oz')), packs([{ q: 2, u: 'cup' }], sizeOf('16 oz')), packs([], null)], [1.5, 2, 3, 2, 1, 1]);
+  const p = (name, cat, brand = '') => ({ name, brand, categories: [cat], price: 1, here: true }); eq(best([p('Chicken Noodle Soup', 'Canned & Packaged'), p('Fresh Chicken Breast', 'Meat & Seafood')], 'Chicken breast', 'Meat & seafood').name, 'Fresh Chicken Breast'); eq(best([p('Garlic Bread', 'Frozen')], 'Garlic powder', 'Spices & baking'), null);
+});

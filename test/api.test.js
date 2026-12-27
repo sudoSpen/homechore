@@ -1,5 +1,6 @@
 import test, { after } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0';
+const fake = krogerFake(); await new Promise(r => fake.srv.listen(0, '127.0.0.1', r)); process.env.KROGER_URL = `http://127.0.0.1:${fake.srv.address().port}`; process.env.KROGER_GAP_MS = '1';
 const { server, tick } = await import('../src/server.js'); const { today, addDays } = await import('../src/dates.js');
 await new Promise(r => server.listening ? r() : server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`; let me = '';
@@ -196,4 +197,26 @@ test('bought items clear themselves after 12 hours', async () => {
   await api('POST', '/items', { text: 'Clearing test soap' }); await api('POST', '/items', { text: 'Clearing test foil' }); const f = async n => (await st()).items.find(i => low(i.name) === low(n)), soap = await f('Clearing test soap'), h = 3600e3;
   await api('PATCH', '/items/' + soap.id, { checked: true }); const at = (await f('Clearing test soap')).checked_at;
   tick(new Date(at + 11.9 * h)); assert.ok(await f('Clearing test soap'), 'still there before 12 hours'); tick(new Date(at + 12 * h)); assert.equal(await f('Clearing test soap'), undefined); assert.ok(await f('Clearing test foil'), 'unbought things stay');
+});
+// A stand-in for Kroger's API, shaped like its documentation. No real calls are made in tests.
+function krogerFake() { const calls = [], P = (id, name, size, regular, promo, cat, brand = 'Kroger', soldBy = 'UNIT') => ({ productId: id, description: name, brand, categories: [cat], aisleLocations: [{ description: 'AISLE 12' }], items: [{ size, soldBy, price: { regular, promo }, fulfillment: { instore: true } }] });
+  const shelf = [P('1', 'Hershey’s Milk Chocolate Bar', '1.55 oz', 1.79, 0, 'Candy', 'Hershey’s'), P('2', 'Kroger® 2% Reduced Fat Milk', '1 gal', 3.29, 2.49, 'Dairy'), P('3', 'Kroger® Onion Powder', '3 oz', 1.99, 0, 'Baking Goods'), P('4', 'Fresh Yellow Onion', '1 lb', 1.29, 0, 'Produce', '', 'WEIGHT'), P('5', 'Organic Valley Whole Milk', '0.5 gal', 5.99, 0, 'Dairy', 'Organic Valley')], opt = { ok: true };
+  const srv = http.createServer((q, r) => { const u = new URL(q.url, 'http://x'); calls.push(u.pathname + u.search); const send = (c, j) => { r.writeHead(c, { 'content-type': 'application/json' }); r.end(JSON.stringify(j)); };
+    if (u.pathname.endsWith('/token')) return Buffer.from((q.headers.authorization || '').slice(6), 'base64').toString() === 'good-id:good-secret' && opt.ok ? send(200, { access_token: 'tok', expires_in: 1800 }) : send(401, { error: 'x' });
+    if (q.headers.authorization !== 'Bearer tok' || !opt.ok) return send(401, {}); if (u.pathname === '/locations') return send(200, { data: [{ locationId: '70600100', chain: 'SMITHS', name: 'Smiths - Test Street', address: { addressLine1: '1 Test St', city: 'Testville' } }, { locationId: '9', chain: 'SMITHS', name: 'Smiths Fuel Center', address: {} }] });
+    const one = u.pathname.match(/^\/products\/(.+)/); if (one) { const p = shelf.find(x => x.productId === one[1]); return p ? send(200, { data: p }) : send(404, {}); } const t = u.searchParams.get('filter.term'); assert.equal(u.searchParams.get('filter.locationId'), '70600100'); send(200, { data: shelf.filter(p => t.split(' ').some(w => p.description.toLowerCase().includes(w.replace(/s$/, '')))) }); });
+  return { srv, calls, shelf, opt }; }
+test('store prices: connect, match, sales, and staying private', async () => {
+  const f = fake, all = async () => (await st()).items, it = async n => (await all()).find(i => low(i.name) === n && !i.checked_at), until = async (fn, m) => { for (let i = 0; i < 60; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 50)); } assert.fail(m); };
+  await api('POST', '/kroger/connect', { client_id: 'bad', client_secret: 'x', zip: '84101' }, 422); assert.equal((await st()).kroger, null); await api('POST', '/kroger/connect', { client_id: 'good-id', client_secret: 'good-secret', zip: '84' }, 400);
+  const { stores } = await api('POST', '/kroger/connect', { client_id: 'good-id', client_secret: 'good-secret', zip: '84101' }); assert.deepEqual(stores.map(s => s.id), ['70600100'], 'no fuel stations'); for (const n of ['1 gallon milk', '3 onions', 'moon rocks']) await api('POST', '/items', { text: n }); await api('POST', '/kroger/store', stores[0]);
+  await until(async () => (await it('milk'))?.shelf && (await it('onions'))?.shelf && (await it('moon rocks'))?.shelf, 'prices arrive'); const s = await st(), m = await it('milk'), o = await it('onions'); assert.ok(s.stores.some(x => x.id === s.kroger.store_id && /^Smith/.test(x.name)));
+  assert.deepEqual([m.shelf.name, m.shelf.price, m.shelf.was, m.shelf.aisle], ['Kroger® 2% Reduced Fat Milk', 2.49, 3.29, 'Aisle 12']); assert.equal(o.shelf.name, 'Fresh Yellow Onion', 'not onion powder'); assert.deepEqual((await it('moon rocks')).shelf, { none: true });
+  assert.ok(!JSON.stringify(s).includes('good-secret') && !JSON.stringify(s).includes('good-id'), 'the key never leaves the server');
+  let c;
+  const { products } = await api('POST', '/kroger/choices', { name: 'Milk' }); assert.ok(products.some(p => p.id === '5')); await api('POST', '/kroger/pick', { key: 'milk', id: '5' }); c = await it('milk'); assert.equal(c.shelf.name, 'Organic Valley Whole Milk'); assert.equal(c.shelf.packs, 2, 'two half gallons make a gallon'); assert.equal(c.shelf.cost, 11.98);
+  const n0 = f.calls.length; tick(); await new Promise(r => setTimeout(r, 150)); assert.equal(f.calls.length, n0, 'fresh prices are not asked for again');
+  f.shelf[4].items[0].price = { regular: 5.99, promo: 4.5 }; const real = Date.now; Date.now = () => real() + 21 * 3600e3; try { tick(); await until(async () => (await it('milk')).shelf?.price === 4.5, 'refreshed the next day'); assert.equal((await it('milk')).shelf.name, 'Organic Valley Whole Milk', 'keeps the chosen product'); } finally { Date.now = real; }
+  f.opt.ok = false; Date.now = () => real() + 80 * 3600e3; try { assert.equal((await it('milk')).shelf, undefined, 'old prices are not shown'); tick(new Date(real())); await until(async () => (await st()).kroger.error, 'a rejected key is reported'); } finally { Date.now = real; f.opt.ok = true; }
+  await api('POST', '/kroger/disconnect', {}); assert.equal((await st()).kroger, null); f.srv.close(); f.srv.closeAllConnections();
 });

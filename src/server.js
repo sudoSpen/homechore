@@ -9,6 +9,7 @@ import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
 import { meats } from './thaw.js';
+import * as kroger from './kroger.js';
 import { parseWeek } from './week.js';
 import PACKS from './chore-pack.js';
 import STAND_INS from './stand-ins.js';
@@ -29,12 +30,12 @@ const has = (o, k) => Object.hasOwn(o, k);
 
 /* ---------- live updates ---------- */
 const streams = new Set();
-const changed = () => { for (const r of streams) r.write('event: change\ndata: 1\n\n'); };
+let priceSoon; const changed = () => { clearTimeout(priceSoon); priceSoon = setTimeout(() => refreshPrices(), 1500); priceSoon.unref(); for (const r of streams) r.write('event: change\ndata: 1\n\n'); };
 setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 25000).unref();
 
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
-const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
+const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)), ...pricesFor(i) });
 const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
@@ -72,7 +73,7 @@ function state() {
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
-    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"),
+    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()),
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(c => ({ ...chore(c), last_done: latest(c.id)?.done_on || c.done_before || null })),
@@ -88,6 +89,31 @@ function scores() {
   const since = d => Object.fromEntries(all('SELECT member_id, SUM(points) points, COUNT(*) count FROM completions WHERE removed_at IS NULL AND done_on>=? GROUP BY member_id', d).map(r => [r.member_id, { points: r.points, count: r.count }]));
   return { week: since(start), month: since(t.slice(0, 8) + '01'), all: since('0000-00-00') };
 }
+
+/* ---------- store prices ---------- */
+const KEEP = 48 * 3600e3; // older prices aren't shown
+const link = () => setting('kroger', null);
+function pricesFor(i) {
+  const m = link()?.loc && get('SELECT * FROM matches WHERE key=?', i.key); if (!m || m.checked_at <= Date.now() - KEEP) return {}; if (!m.price) return { shelf: { none: true } };
+  const now = m.sale || m.price, n = kroger.packs(J(i.amounts), kroger.sizeOf(m.size), m.weight);
+  return { shelf: { price: now, was: m.sale ? m.price : null, name: m.name, size: m.size, aisle: m.aisle, cost: Math.round(now * n * 100) / 100, packs: n } };
+}
+const saveMatch = (key, p, picked = 0) => run('INSERT OR REPLACE INTO matches(key,product_id,picked,name,size,aisle,weight,price,sale,checked_at) VALUES(?,?,?,?,?,?,?,?,?,?)', key, p?.id || null, picked ? 1 : 0, p?.name || '', p?.size || '', p?.aisle || '', p?.weight ? 1 : 0, p?.price || null, p?.sale || null, Date.now());
+let pricing = false, waitUntil = 0;
+// Looks up anything on the list that's new or hasn't been checked in most of a day, one at a time.
+async function refreshPrices() {
+  const k = link(); if (pricing || !k?.loc || k.error || Date.now() < waitUntil) return; pricing = true; let news = false;
+  try {
+    for (const i of all('SELECT DISTINCT i.key, i.name, i.section FROM items i LEFT JOIN matches m ON m.key=i.key WHERE i.checked_at IS NULL AND (m.key IS NULL OR m.checked_at<?) LIMIT 300', Date.now() - 20 * 3600e3)) {
+      const old = get('SELECT * FROM matches WHERE key=?', i.key); let p = old?.product_id ? await kroger.product(k, k.loc.id, old.product_id) : null;
+      if (!p?.price && !old?.picked) p = kroger.best(await kroger.search(k, k.loc.id, i.name), i.name, i.section);
+      if (S(link()) !== S(k)) return; // disconnected or moved to another store meanwhile
+      saveMatch(i.key, p || (old?.picked ? { id: old.product_id, name: old.name, size: old.size } : null), old?.picked); news = true; await new Promise(r => setTimeout(r, Number(process.env.KROGER_GAP_MS || 250)).unref());
+    }
+  } catch (e) { if (e.kind === 'auth') setSetting('kroger', { ...k, error: e.message }); else waitUntil = Date.now() + 15 * 60e3; news = true; console.error('Store prices:', e.message); }
+  finally { pricing = false; if (news) changed(); }
+}
+const krogerCall = async fn => { try { return await fn(); } catch (e) { if (e instanceof kroger.KrogerError) throw new Bad(e.message, 422); throw e; } };
 
 /* ---------- shopping ---------- */
 const allStore = () => setting('all_store');
@@ -389,6 +415,7 @@ on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); if (id === allSto
 on('DELETE', '/stores/:id', ({ id }) => tx(() => {
   row('stores', id); if (id === allStore()) throw new Bad('All Items is built in and can’t be removed.');
   run('UPDATE items SET store_id=? WHERE store_id=?', allStore(), id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
+  if (link()?.store_id === id) setSetting('kroger', { ...link(), store_id: allStore() });
 }));
 on('POST', '/pantry', ({ b }) => tx(() => {
   const name = titleCase(parseIngredient(need(text(b.name, 80), 'Type a staple.')).name), key = keyOf(name); run('INSERT OR IGNORE INTO pantry VALUES(?,?)', key, name);
@@ -557,7 +584,23 @@ on('GET', '/ingredients', ({ q }) => {
   return { lines: gather(e), entries: e.map(({ id, title, date, meal }) => ({ id, title, date, meal })) };
 });
 
-const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse']);
+on('POST', '/kroger/connect', async ({ b }) => {
+  const id = need(text(b.client_id, 200), 'Paste the Client ID.').trim(), secret = need(text(b.client_secret, 300), 'Paste the Client Secret.').trim(), zip = String(b.zip || '').trim(); if (!/^\d{5}$/.test(zip)) throw new Bad('Type your 5-digit ZIP code.');
+  kroger.forget(); const list = await krogerCall(() => kroger.locations({ id, secret }, zip)); if (!list.length) throw new Bad('Kroger has no stores near that ZIP code.');
+  setSetting('kroger', { ...(link()?.id === id ? link() : {}), id, secret, zip, error: undefined }); return { stores: list };
+});
+on('POST', '/kroger/stores', async ({ b }) => { const k = link(); if (!k) throw new Bad('Connect to Kroger first.'); return { stores: await krogerCall(() => kroger.locations(k, /^\d{5}$/.test(b.zip) ? b.zip : k.zip)) }; });
+on('POST', '/kroger/store', ({ b }) => tx(() => {
+  const k = link(); if (!k) throw new Bad('Connect to Kroger first.'); const loc = { id: need(text(b.id, 40), 'Pick a store.'), name: text(b.name, 120), address: text(b.address, 160) }, smiths = /smith/i.test(`${b.chain} ${b.name}`), label = smiths ? 'Smith’s' : titleCase(String(b.chain || b.name || 'Kroger').toLowerCase()).slice(0, 40);
+  const norm = s => s.toLowerCase().replace(/[^a-z]/g, ''); let store = all('SELECT * FROM stores').find(s => s.id !== allStore() && (norm(s.name).startsWith(norm(label)) || norm(label).startsWith(norm(s.name))))?.id;
+  if (!store) { store = uid(); insert('stores', { id: store, name: label, position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); }
+  run('UPDATE matches SET checked_at=0, price=NULL, sale=NULL'); waitUntil = 0; setSetting('kroger', { ...k, loc, store_id: store, error: undefined }); setTimeout(refreshPrices, 50).unref();
+}));
+on('POST', '/kroger/disconnect', () => tx(() => { setSetting('kroger', null); run('DELETE FROM matches'); kroger.forget(); }));
+on('POST', '/kroger/choices', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); return { products: (await krogerCall(() => kroger.search(k, k.loc.id, need(text(b.name, 120), 'Type an item.')))).slice(0, 20).map(({ id, name, size, price, sale }) => ({ id, name, size, price, sale })) }; });
+on('POST', '/kroger/pick', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); const p = await krogerCall(() => kroger.product(k, k.loc.id, need(text(b.id, 60), 'Pick a product.'))); if (!p) throw new Bad('Smith’s doesn’t list that product anymore.'); saveMatch(need(text(b.key, 120), 'Pick an item.'), p, 1); });
+
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse', '/api/kroger/connect', '/api/kroger/stores', '/api/kroger/choices']);
 on('POST', '/push/subscribe', ({ b, actor }) => {
   member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
   if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');
@@ -632,6 +675,7 @@ export function tick(now = new Date()) {
     }
   }
   thawReminders(t, now.getTime(), mins(c));
+  run('UPDATE matches SET price=NULL, sale=NULL WHERE price IS NOT NULL AND checked_at<?', now.getTime() - KEEP); refreshPrices();
   // Bought things leave the list on their own. What was bought is still remembered for next time.
   if (run('DELETE FROM items WHERE checked_at IS NOT NULL AND checked_at<=?', now.getTime() - 12 * 3600e3).changes) changed();
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
