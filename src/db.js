@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, member_id TEXT N
 const addColumn = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
 addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
+addColumn('chores', 'done_before', "TEXT NOT NULL DEFAULT ''"); // last done in the old app, before this one kept history
 addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('plan', 'extra', 'INTEGER NOT NULL DEFAULT 0');
 // Things bought before, so they can be offered again with the right store.

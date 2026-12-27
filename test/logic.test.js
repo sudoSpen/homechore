@@ -75,5 +75,6 @@ test('every few weeks and months', async () => {
   eq(nextDue(w(2, 6), '2027-01-09', '2027-01-09'), '2027-01-23'); eq(nextDue(w(2, 6), '2027-01-10', '2027-01-09'), '2027-01-23', 'a day late keeps Saturday'); eq(nextDue(w(2, 6), '2027-01-08', '2027-01-09'), '2027-01-23', 'a day early'); eq(nextDue(w(2, 6), '2027-01-03', '2027-01-09'), '2027-01-16'); eq(nextDue(w(6, 2), '2027-01-12', '2027-01-12'), '2027-02-23'); eq(nextDue(w(1, 6), '2027-01-04', '2027-01-09'), '2027-01-16', 'never lands on the same due day');
   eq(nextDue(m(3), '2026-11-30', null), '2027-02-28'); eq(nextDue(m(6), '2027-05-01', '2027-05-01'), '2027-11-01'); eq(nextDue(m(12), '2027-09-04', '2027-09-04'), '2028-09-04');
   eq(nextTurn({ mode: 'fixed', turn: 'a' }, 'b', 'a'), 'a');
-  const { default: P } = await import('../src/chore-pack.js'), { weekday } = await import('../src/dates.js'); eq(P.length, 18); for (const c of P) { if (c[3] === 'weeks') eq(weekday(c[6]), c[5], c[0]); assert.ok('AB'.includes(c[7])); }
+  const { default: P } = await import('../src/chore-pack.js'), { weekday } = await import('../src/dates.js'), all = P.flat(); eq(P.map(x => x.length), [18, 45]); eq(new Set(all.map(c => c[0])).size, 63);
+  for (const c of all) { if (c[5] != null) eq(weekday(c[6]), c[5], c[0]); assert.ok('AB'.includes(c[7])); eq(c[6] == null, c[3] === 'asneeded', c[0]); }
 });

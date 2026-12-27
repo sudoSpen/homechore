@@ -1,7 +1,8 @@
 // The household's chores from their old app, with people as A and B. The app asks once who is who.
-// [title, picture, points, repeat, every, weekday, next due, person]
-export const PACK = 1; // raise this after adding chores below, and the app offers the new ones
-export default [
+// [title, picture, points, repeat, every, weekday, next due, person, last done]
+// "{A}" in a title becomes that person's name, and the chore is always theirs.
+// To bring over more, add a new list at the end. Homes are only offered lists they haven't seen.
+export default [[
   ['Mopping', '🪣', 4, 'weeks', 2, 6, '2027-01-09', 'A'],
   ['Storage Cleaning', '📦', 4, 'months', 3, null, '2027-01-09', 'B'],
   ['Wipe Down Fridge & Freezer', '🧊', 2, 'weeks', 2, 6, '2027-01-09', 'A'],
@@ -20,4 +21,50 @@ export default [
   ['Swapping Closet', '🧥', 4, 'months', 6, null, '2027-05-01', 'B'],
   ['Clean Garage', '🚗', 4, 'months', 6, null, '2027-05-01', 'A'],
   ['Check Food Storage', '🥫', 4, 'months', 12, null, '2027-09-04', 'B']
-];
+], [
+  ['Clean & Cut Cats', '🐱', 1, 'weekdays', 1, 0, '2026-12-20', 'A'],
+  ['Cans to Curb', '🗑️', 1, 'weekdays', 1, 0, '2026-12-27', 'A'],
+  ['Take Care of Litter', '🐈', 1, 'days', 1, null, '2026-12-27', 'A'],
+  ['Make the Bed', '🛏️', 1, 'days', 1, null, '2026-12-27', 'A'],
+  ['{B} Brushing Teeth', '🪥', 1, 'days', 1, null, '2026-12-27', 'B'],
+  ['{A} Brushing Teeth', '🪥', 1, 'days', 1, null, '2026-12-27', 'A'],
+  ['{B} Flossing', '🦷', 1, 'days', 1, null, '2026-12-27', 'B'],
+  ['{A} Flossing', '🦷', 1, 'days', 1, null, '2026-12-27', 'A'],
+  ['Research Topic', '🔎', 2, 'weekdays', 1, 0, '2026-12-27', 'B'],
+  ['Wash Clothes', '🧺', 1, 'asneeded', 1, null, null, 'B', '2026-12-26'],
+  ['Take the Trash Out', '🗑️', 1, 'asneeded', 1, null, null, 'B', '2026-12-26'],
+  ['Putting Away Dishes', '🍽️', 1, 'asneeded', 1, null, null, 'B', '2026-12-26'],
+  ['Organize Closet', '👕', 1, 'asneeded', 1, null, null, 'B', '2026-12-19'],
+  ['Wipe Down Kitchen', '🧽', 1, 'asneeded', 1, null, null, 'A', '2026-12-26'],
+  ['Trimming Furnitures', '🛋️', 1, 'asneeded', 1, null, null, 'A'],
+  ['Grocery Run', '🛒', 1, 'asneeded', 1, null, null, 'A', '2026-12-24'],
+  ['Clean out Car', '🚗', 1, 'asneeded', 1, null, null, 'A', '2026-12-26'],
+  ['Handyman Repairs', '🔧', 1, 'asneeded', 1, null, null, 'A', '2026-12-11'],
+  ['Organize Spaces', '📦', 1, 'asneeded', 1, null, null, 'A', '2026-12-26'],
+  ['Play with Cats', '🧶', 1, 'asneeded', 1, null, null, 'B', '2026-12-24'],
+  ['Car Maintenance', '🚙', 2, 'asneeded', 1, null, null, 'A'],
+  ['Deeper Clean Task', '✨', 2, 'asneeded', 1, null, null, 'A', '2026-12-20'],
+  ['Moving Bodies', '🏃', 1, 'asneeded', 1, null, null, 'A', '2026-12-24'],
+  ['Read Scriptures', '📖', 1, 'asneeded', 1, null, null, 'A', '2026-12-23'],
+  ['Praying', '🙏', 1, 'asneeded', 1, null, null, 'B', '2026-12-23'],
+  ['Anything but Phone', '📵', 1, 'asneeded', 1, null, null, 'B', '2026-12-26'],
+  ['Washing Dishes', '🧼', 1, 'days', 1, null, '2026-12-28', 'A'],
+  ['Hang & Put Away Clothes', '🧥', 4, 'days', 3, null, '2026-12-29', 'A'],
+  ['Budget', '💸', 1, 'weekdays', 1, 5, '2027-01-01', 'B'],
+  ['Clean Office', '🖥️', 1, 'weekdays', 1, 5, '2027-01-01', 'B'],
+  ['Clean Master Bathroom', '🛁', 2, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Guest Bathroom', '🚽', 1, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Clean Downstairs Bathroom', '🚿', 2, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Indoor Water Plants', '🪴', 1, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Vacuum Upstairs', '🧹', 4, 'weekdays', 1, 6, '2027-01-02', 'B'],
+  ['Vacuum Downstairs', '🧹', 1, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Clean Cat Room', '🐾', 2, 'weekdays', 1, 6, '2027-01-02', 'A'],
+  ['Wipe Down Home Surfaces', '🧽', 2, 'weekdays', 1, 6, '2027-01-02', 'B'],
+  ['Grocery Shopping', '🛒', 2, 'weekdays', 1, 6, '2027-01-02', 'B'],
+  ['Clean Microwave', '🍲', 1, 'weeks', 2, 6, '2027-01-02', 'A'],
+  ['Clean up Basement', '📦', 2, 'weeks', 2, 6, '2027-01-02', 'B'],
+  ['Clean Dishwasher', '🍽️', 1, 'weeks', 4, 6, '2027-01-02', 'B'],
+  ['Clean Washer', '🫧', 1, 'weeks', 4, 6, '2027-01-02', 'B'],
+  ['Retirement Accounts', '🏦', 1, 'weeks', 4, 6, '2027-01-09', 'A'],
+  ['Change the Sheets', '🛏️', 2, 'weeks', 2, 6, '2027-01-09', 'A']
+]];
