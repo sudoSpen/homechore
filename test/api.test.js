@@ -192,3 +192,8 @@ test('freezer reminders go to everyone once, at the chosen time', async () => {
   await api('PATCH', '/plan/' + id, { date: '2032-05-15' }); assert.equal((await go('2032-05-15', '17:00')).length, 0, 'too late to help'); me = ms[0].id; await api('PATCH', '/members/' + me, { notify: { thaw: false } }); assert.equal((await go('2032-05-15', '07:00')).length, 1); me = keep;
   webpush.sendNotification = real; for (const m of ms) { me = m.id; await api('POST', '/push/unsubscribe', { endpoint: 'https://push.example/' + m.id }); } me = keep;
 });
+test('bought items clear themselves after 12 hours', async () => {
+  await api('POST', '/items', { text: 'Clearing test soap' }); await api('POST', '/items', { text: 'Clearing test foil' }); const f = async n => (await st()).items.find(i => low(i.name) === low(n)), soap = await f('Clearing test soap'), h = 3600e3;
+  await api('PATCH', '/items/' + soap.id, { checked: true }); const at = (await f('Clearing test soap')).checked_at;
+  tick(new Date(at + 11.9 * h)); assert.ok(await f('Clearing test soap'), 'still there before 12 hours'); tick(new Date(at + 12 * h)); assert.equal(await f('Clearing test soap'), undefined); assert.ok(await f('Clearing test foil'), 'unbought things stay');
+});

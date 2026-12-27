@@ -632,6 +632,8 @@ export function tick(now = new Date()) {
     }
   }
   thawReminders(t, now.getTime(), mins(c));
+  // Bought things leave the list on their own. What was bought is still remembered for next time.
+  if (run('DELETE FROM items WHERE checked_at IS NOT NULL AND checked_at<=?', now.getTime() - 12 * 3600e3).changes) changed();
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
 }
 const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };
