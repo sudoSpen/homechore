@@ -234,5 +234,10 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 #when{margin-bottom:20px}#when .picks{display:grid;grid-template-columns:repeat(3,1fr)}#when .picks span{padding:0 6px}
 #toast .two-up{flex-wrap:wrap;gap:2px 8px;padding-block:10px}
 
-/* Recipes written by AI */
-.tag.ai{background:#e4d9ff;color:#3f2382}.ainote{background:#e4d9ff;color:#2d1a5e;border-radius:20px;padding:14px 16px;margin-bottom:18px;font-size:15px}.ainote b{font:700 18px/1.2 var(--head)}.ainote p{margin:4px 0 12px}.ainote .btn{background:#fff;color:#3f2382;font-size:15px;min-height:44px;flex:1 1 130px}
+/* Recipes written by AI get stamped */
+:root{--ink-stamp:#6a3fc9}[data-theme=dark]{--ink-stamp:#c3a8ff}
+.inked{display:inline-block;transform:rotate(-2.5deg);border:2px solid var(--ink-stamp);border-radius:7px;color:var(--ink-stamp);font:700 13px/1 var(--head);padding:4px 7px;margin:2px 7px 3px 1px;box-shadow:inset 0 0 0 1.5px var(--panel),inset 0 0 0 2.5px var(--ink-stamp)}
+.ainote{background:var(--panel);border-radius:20px;box-shadow:0 4px 0 var(--edge);padding:16px;margin-bottom:18px;font-size:15px;display:grid;grid-template-columns:112px 1fr;gap:10px 16px;align-items:center}
+.ainote .row-btns{grid-column:1/-1}.ainote b{font:700 18px/1.2 var(--head)}.ainote p{margin:4px 0 0}.ainote .btn{font-size:15px;min-height:44px;flex:1 1 130px}
+.stamp{width:112px;height:112px;color:var(--ink-stamp);transform:rotate(-13deg);animation:stamp .38s .12s cubic-bezier(.3,1.5,.5,1) backwards}.st-text{fill:currentColor;stroke:none;font:800 19.5px var(--head);letter-spacing:1.6px}
+@keyframes stamp{from{transform:rotate(9deg) scale(1.9);opacity:0}}
