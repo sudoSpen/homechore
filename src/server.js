@@ -73,7 +73,7 @@ function state() {
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
-    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()),
+    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()),
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(c => ({ ...chore(c), last_done: latest(c.id)?.done_on || c.done_before || null })),
@@ -89,6 +89,9 @@ function scores() {
   const since = d => Object.fromEntries(all('SELECT member_id, SUM(points) points, COUNT(*) count FROM completions WHERE removed_at IS NULL AND done_on>=? GROUP BY member_id', d).map(r => [r.member_id, { points: r.points, count: r.count }]));
   return { week: since(start), month: since(t.slice(0, 8) + '01'), all: since('0000-00-00') };
 }
+
+// Written by backup-drive.sh, which runs on the server itself and copies everything to a separate drive.
+function driveCopy() { try { const d = JSON.parse(fs.readFileSync(path.join(DATA, 'backup-drive.json'), 'utf8')); return { ok: !!d.ok, message: String(d.message || ''), saved_at: d.saved_at || null, stale: !d.saved_at || Date.now() - d.saved_at > 3 * 864e5 }; } catch { return null; } }
 
 /* ---------- store prices ---------- */
 const KEEP = 48 * 3600e3; // older prices aren't shown

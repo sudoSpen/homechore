@@ -39,3 +39,9 @@ To restore:
 Run it locally with Node 22.13 or newer: `npm install && npm start`. Run the tests with `npm test`, and the browser walkthrough with `python3 test/walk.py` (needs Playwright and Pillow).
 
 Database changes go in `src/db.js` as `addColumn` calls or `CREATE TABLE IF NOT EXISTS`, so existing homes upgrade on their own.
+
+## Copies on a separate drive
+
+`install.sh` looks for a connected My Book and copies everything to a `HomeChore Backups` folder on it each night. Run `./backup-drive.sh setup /path/to/drive` to choose another drive, `./backup-drive.sh run` to copy now, or `./backup-drive.sh off` to stop.
+
+To restore, stop the app with `sudo docker compose down`, copy the newest `homechore-<date>.db` over `data/homechore.db` and the `images` folder into `data/images`, delete `data/homechore.db-wal` and `data/homechore.db-shm` if they exist, then run `./install.sh`.

@@ -29,6 +29,8 @@ for _ in $(seq 1 40); do
   if curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
     echo; echo "HomeChore is running."
     if command -v tailscale >/dev/null && ! $SUDO tailscale serve status 2>/dev/null | grep -q ':8090'; then $SUDO tailscale serve --bg 8090; fi
+    # Nightly copies to the My Book, unless they're already set up or were turned off.
+    [ -f data/backup-drive.conf ] || $SUDO ./backup-drive.sh setup || true
     grep APP_URL .env | sed 's/APP_URL=/Open: /' || true
     exit 0
   fi
