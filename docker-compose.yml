@@ -1,0 +1,20 @@
+name: homechore
+services:
+  homechore:
+    build: .
+    image: homechore:local
+    container_name: homechore
+    restart: unless-stopped
+    init: true
+    ports:
+      # Only this server can reach the port. Tailscale carries it to your phones.
+      - "127.0.0.1:8090:8090"
+    environment:
+      TZ: ${TZ:-America/Denver}
+      APP_URL: ${APP_URL:-}
+    volumes:
+      - ./data:/data
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }

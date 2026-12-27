@@ -1,0 +1,388 @@
+import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib'; import { randomUUID as uid, createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url';
+import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backup } from './db.js';
+import { isDate, addDays, diffDays, today, clock, weekday } from './dates.js';
+import { nextDue, nextTurn } from './chores.js';
+import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
+import { suggest } from './suggest.js';
+import { importRecipe, download, imageExt, safeUrl, ImportError } from './importer.js';
+import { publicKey, notify, notifyOthers, listChanged } from './push.js';
+
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
+const J = JSON.parse, S = JSON.stringify;
+class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
+const need = (v, m) => { if (!v) throw new Bad(m); return v; };
+const text = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const long = (v, max = 5000) => String(v ?? '').trim().slice(0, max);
+const int = (v, lo, hi, d = null) => { const n = Math.round(Number(v)); return v === '' || v == null || !Number.isFinite(n) ? d : Math.min(hi, Math.max(lo, n)); };
+const day = (v, m = 'Pick a valid date.') => { if (!isDate(v)) throw new Bad(m); return v; };
+const row = (t, id, m) => { const r = typeof id === 'string' && get(`SELECT * FROM ${t} WHERE id=?`, id); if (!r) throw new Bad(m || 'That no longer exists. It may have been deleted on the other phone.', 404); return r; };
+const member = id => row('members', id, 'Pick a person.');
+const has = (o, k) => Object.hasOwn(o, k);
+
+/* ---------- live updates ---------- */
+const streams = new Set();
+const changed = () => { for (const r of streams) r.write('event: change\ndata: 1\n\n'); };
+setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 25000).unref();
+
+/* ---------- shaping rows for the phone ---------- */
+const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
+const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null) });
+const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
+
+function mealHistory(t = today()) {
+  const had = new Map(), planned = new Map();
+  for (const p of all('SELECT recipe_id,date FROM plan WHERE recipe_id IS NOT NULL AND skipped=0 ORDER BY date')) {
+    const m = p.date <= t ? had : planned; if (!m.has(p.recipe_id)) m.set(p.recipe_id, []); m.get(p.recipe_id).push(p.date);
+  }
+  return { had, planned };
+}
+function state() {
+  const t = today(), { had, planned } = mealHistory(t);
+  return {
+    version: VERSION, today: t, sections: SECTIONS, push_key: publicKey, settings: settings(),
+    members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, ...J(m.notify) } })),
+    stores: all('SELECT * FROM stores ORDER BY position'),
+    items: all('SELECT * FROM items ORDER BY added_at').map(item),
+    pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
+    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
+    done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
+    recipes: all('SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE').map(r => ({ ...r, favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    plan: all('SELECT * FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped }))
+  };
+}
+function scores() {
+  const t = today(), start = addDays(t, -((weekday(t) - setting('week_start', 0) + 7) % 7));
+  const since = d => Object.fromEntries(all('SELECT member_id, SUM(points) points, COUNT(*) count FROM completions WHERE removed_at IS NULL AND done_on>=? GROUP BY member_id', d).map(r => [r.member_id, { points: r.points, count: r.count }]));
+  return { week: since(start), month: since(t.slice(0, 8) + '01'), all: since('0000-00-00') };
+}
+
+/* ---------- shopping ---------- */
+const defaultStore = () => { const s = setting('default_store'); return (s && get('SELECT id FROM stores WHERE id=?', s)?.id) || get('SELECT id FROM stores ORDER BY position').id; };
+function guess(key, name) {
+  const m = get('SELECT * FROM item_memory WHERE key=?', key);
+  return { section: m?.section || sectionFor(name), store_id: (m?.store_id && get('SELECT id FROM stores WHERE id=?', m.store_id)?.id) || defaultStore() };
+}
+const learn = (key, section, store) => run('INSERT INTO item_memory VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET section=COALESCE(excluded.section,section), store_id=COALESCE(excluded.store_id,store_id)', key, section, store);
+function addItem({ id, name, amounts = [], section, store_id, sources = [], actor }) {
+  if (id && get('SELECT id FROM items WHERE id=?', id)) return id; // a retry from a phone that lost signal
+  const key = keyOf(name), g = guess(key, name);
+  const store = store_id ? row('stores', store_id).id : g.store_id;
+  const open = get('SELECT * FROM items WHERE key=? AND store_id=? AND checked_at IS NULL', key, store);
+  if (open) { update('items', open.id, { amounts: S(addAmounts(J(open.amounts), amounts)), sources: S([...new Set([...J(open.sources), ...sources])]) }); return open.id; }
+  id ||= uid();
+  insert('items', { id, name, key, amounts: S(addAmounts([], amounts)), section: SECTIONS.includes(section) ? section : g.section, store_id: store, sources: S(sources), added_by: actor || null, added_at: Date.now() });
+  if (store_id && store_id !== g.store_id) learn(key, null, store);
+  return id;
+}
+
+/* ---------- chores ---------- */
+function choreFields(b, old) {
+  const o = {};
+  if (!old || has(b, 'title')) o.title = need(text(b.title, 100), 'Give the chore a name.');
+  if (has(b, 'notes')) o.notes = long(b.notes, 1000);
+  if (has(b, 'points')) o.points = int(b.points, 0, 100, 1);
+  if (has(b, 'repeat_type')) o.repeat_type = ['none', 'days', 'weekdays', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
+  const type = o.repeat_type ?? old?.repeat_type;
+  if (has(b, 'repeat_every')) o.repeat_every = int(b.repeat_every, 1, type === 'monthly' ? 31 : 365);
+  if (has(b, 'repeat_days')) o.repeat_days = S([...new Set(b.repeat_days)].map(Number).filter(d => d >= 0 && d < 7).sort());
+  if (type === 'weekdays' && !J(o.repeat_days ?? old?.repeat_days ?? '[]').length) throw new Bad('Pick at least one day of the week.');
+  if (has(b, 'mode')) o.mode = b.mode === 'rotate' ? 'rotate' : 'anyone';
+  if (has(b, 'rotation')) o.rotation = S([...new Set(b.rotation)].filter(id => get('SELECT id FROM members WHERE id=? AND active=1', id)));
+  if ((o.mode ?? old?.mode) === 'rotate') {
+    const r = J(o.rotation ?? old?.rotation ?? '[]');
+    if (r.length < 2) throw new Bad('Taking turns needs at least two people.');
+    const turn = b.turn ?? old?.turn; o.turn = r.includes(turn) ? turn : r[0];
+  } else o.turn = null;
+  if (has(b, 'next_due')) o.next_due = b.next_due ? day(b.next_due) : null;
+  if (type !== 'none' && !(o.next_due ?? old?.next_due)) o.next_due = today();
+  return o;
+}
+const latest = id => get('SELECT * FROM completions WHERE chore_id=? AND removed_at IS NULL ORDER BY done_on DESC, logged_at DESC, rowid DESC LIMIT 1', id);
+const afterDone = (c, memberId, doneOn, dueBefore, turnBefore) => ({ next_due: nextDue(c, doneOn, dueBefore), turn: nextTurn(c, memberId, turnBefore), archived: c.repeat_type === 'none' ? 1 : 0 });
+function complete(id, b, actor) {
+  const c = chore(row('chores', id)); if (c.deleted) throw new Bad('That chore was deleted.', 404);
+  const who = member(b.member_id || actor), on = b.done_on ? day(b.done_on) : today();
+  if (on > today()) throw new Bad("You can't log a chore for a future day.");
+  if (c.archived) throw new Bad('That chore is already done.', 409);
+  const last = latest(id), cid = uid();
+  tx(() => {
+    insert('completions', { id: cid, chore_id: id, title: c.title, member_id: who.id, done_on: on, points: c.points, logged_by: actor || who.id, logged_at: Date.now(), due_before: c.next_due, turn_before: c.turn });
+    if (!last || on >= last.done_on) update('chores', id, afterDone(c, who.id, on, c.next_due, c.turn));
+  });
+  notifyOthers(actor || who.id, 'done', { title: 'Chore done', body: who.id === (actor || who.id) ? `${who.name} finished “${c.title}”` : `“${c.title}” was logged for ${who.name}`, url: '/#chores', tag: 'done-' + cid });
+  return { id: cid };
+}
+
+/* ---------- recipes ---------- */
+const lines = v => (Array.isArray(v) ? v : String(v ?? '').split('\n')).map(s => text(s, 1000)).filter(Boolean).slice(0, 200);
+function recipeFields(b, old) {
+  const o = {};
+  if (!old || has(b, 'title')) o.title = need(text(b.title, 200), 'Give the recipe a name.');
+  if (has(b, 'source_url')) { try { o.source_url = b.source_url ? safeUrl(b.source_url).href : ''; } catch { throw new Bad('The recipe link should start with https://'); } }
+  if (has(b, 'source_name')) o.source_name = text(b.source_name, 100);
+  if (o.source_url && !o.source_name && !old?.source_name) o.source_name = new URL(o.source_url).hostname.replace(/^www\./, '');
+  for (const [k, hi] of [['servings', 99], ['prep_min', 9999], ['cook_min', 9999], ['total_min', 9999]]) if (has(b, k)) o[k] = int(b[k], 1, hi);
+  if (has(b, 'ingredients')) o.ingredients = S(lines(b.ingredients));
+  if (has(b, 'steps')) o.steps = S(lines(b.steps));
+  if (has(b, 'notes')) o.notes = long(b.notes);
+  if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
+  if (has(b, 'favorite')) o.favorite = b.favorite ? 1 : 0;
+  return o;
+}
+function storeImage(buf) {
+  const ext = imageExt(buf); if (!ext) return '';
+  const name = createHash('sha256').update(buf).digest('hex').slice(0, 24) + '.' + ext;
+  fs.writeFileSync(path.join(DATA, 'images', name), buf); return name;
+}
+async function imageFrom(b) {
+  if (b.image_data) { const m = /^data:image\/\w+;base64,([\s\S]+)$/.exec(b.image_data); const n = m && storeImage(Buffer.from(m[1], 'base64')); if (!n) throw new Bad("That photo couldn't be read. Try another one."); return n; }
+  if (b.image_url) try { return storeImage((await download(b.image_url, { max: 8e6, accept: 'image/webp,image/jpeg,image/png' })).body); } catch (e) { console.warn('Recipe photo skipped:', e.message); }
+  return '';
+}
+const sameUrl = u => { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); };
+const recipe = id => { const r = row('recipes', id); const { had, planned } = mealHistory(); return { ...r, favorite: !!r.favorite, ingredients: J(r.ingredients), steps: J(r.steps), had: [...new Set(had.get(id) || [])].reverse(), planned: planned.get(id) || [] }; };
+
+/* ---------- meals ---------- */
+const MEALS = ['lunch', 'dinner'];
+function planEntry(b) {
+  const r = b.recipe_id ? row('recipes', b.recipe_id) : null;
+  return { id: uid(), date: day(b.date), meal: MEALS.includes(b.meal) ? b.meal : 'dinner', recipe_id: r?.id || null, title: r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), created_at: Date.now() };
+}
+function suggestions(date, meal, extra = {}) {
+  const { had, planned } = mealHistory();
+  return suggest({ recipes: all('SELECT id,title,favorite,meal FROM recipes WHERE deleted=0'), had, planned, date, meal, today: today(), minGap: setting('min_gap', 7), ...extra });
+}
+function gather(entries) {
+  const pantry = new Set(all('SELECT key FROM pantry').map(p => p.key)), map = new Map();
+  for (const e of entries) {
+    const r = get('SELECT * FROM recipes WHERE id=?', e.recipe_id); if (!r) continue;
+    const scale = e.servings && r.servings ? e.servings / r.servings : 1;
+    for (const raw of J(r.ingredients)) {
+      if (/:\s*$/.test(raw)) continue; // "For the sauce:"
+      const p = parseIngredient(raw), key = keyOf(p.name); if (!key || key === 'water') continue;
+      const l = map.get(key) || { key, name: p.name, amounts: [], recipes: [] };
+      if (p.q != null) l.amounts = addAmounts(l.amounts, [{ q: p.q * scale, u: p.u }]);
+      if (!l.recipes.includes(r.title)) l.recipes.push(r.title);
+      map.set(key, l);
+    }
+  }
+  const order = s => SECTIONS.indexOf(s);
+  return [...map.values()].map(l => ({ ...l, ...guess(l.key, l.name), amount_text: fmtAmounts(l.amounts), pantry: pantry.has(l.key), on_list: !!get('SELECT id FROM items WHERE key=? AND checked_at IS NULL', l.key) })).sort((a, b) => order(a.section) - order(b.section) || a.name.localeCompare(b.name));
+}
+
+/* ---------- routes ---------- */
+const R = [];
+const on = (m, p, fn) => R.push([m, new RegExp('^/api' + p.replace(/:id/g, '([\\w-]+)') + '$'), fn]);
+
+on('GET', '/state', () => state());
+on('GET', '/health', () => ({ ok: true, version: VERSION }));
+on('POST', '/setup', ({ b }) => {
+  if (get('SELECT id FROM members')) throw new Bad('HomeChore is already set up.', 409);
+  const names = (b.names || []).map(n => text(n, 30)).filter(Boolean); need(names.length, 'Add at least one name.');
+  tx(() => {
+    names.forEach((name, i) => insert('members', { id: uid(), name, color: i, position: i }));
+    insert('stores', { id: uid(), name: 'Grocery store', position: 0 });
+    for (const n of ['Salt', 'Black pepper', 'Olive oil', 'Vegetable oil']) insert('pantry', { key: keyOf(n), name: n });
+  });
+});
+on('POST', '/members', ({ b }) => { const n = get('SELECT COUNT(*) n FROM members').n; insert('members', { id: uid(), name: need(text(b.name, 30), 'Type a name.'), color: n, position: n }); });
+on('PATCH', '/members/:id', ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
+on('DELETE', '/members/:id', ({ id }) => tx(() => {
+  member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
+  update('members', id, { active: 0 }); run('DELETE FROM push_subs WHERE member_id=?', id);
+  for (const c of all("SELECT * FROM chores WHERE mode='rotate' AND deleted=0").map(chore)) if (c.rotation.includes(id)) {
+    const turn = c.turn === id ? nextTurn(c, id, id) : c.turn, rot = c.rotation.filter(x => x !== id);
+    update('chores', c.id, rot.length > 1 ? { rotation: S(rot), turn } : { rotation: '[]', mode: 'anyone', turn: null });
+  }
+}));
+on('PATCH', '/settings', ({ b }) => {
+  if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }
+  if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
+  if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
+  if (has(b, 'default_store')) setSetting('default_store', row('stores', b.default_store).id);
+});
+on('POST', '/stores', ({ b }) => { const id = uid(); insert('stores', { id, name: need(text(b.name, 40), 'Type a store name.'), position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); return { id }; });
+on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); update('stores', id, { name: need(text(b.name, 40), 'Type a store name.') }); });
+on('DELETE', '/stores/:id', ({ id }) => tx(() => {
+  row('stores', id); const other = get('SELECT id FROM stores WHERE id<>? ORDER BY position', id); if (!other) throw new Bad('You need at least one store.');
+  run('UPDATE items SET store_id=? WHERE store_id=?', other.id, id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
+}));
+on('PUT', '/pantry', ({ b }) => tx(() => { run('DELETE FROM pantry'); for (const n of lines(b.names)) run('INSERT OR IGNORE INTO pantry VALUES(?,?)', keyOf(n), n.slice(0, 80)); }));
+
+on('POST', '/items', ({ b, actor }) => {
+  const p = parseIngredient(need(text(b.text, 160), 'Type something to add.'));
+  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: p.name[0].toUpperCase() + p.name.slice(1), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor });
+  listChanged(actor, p.name, 'added'); return { id };
+});
+on('POST', '/items/bulk', ({ b, actor }) => {
+  tx(() => {
+    for (const l of (b.lines || []).slice(0, 500)) {
+      const name = text(l.name, 120); if (!name) continue;
+      const amounts = (Array.isArray(l.amounts) ? l.amounts : []).filter(a => Number.isFinite(a?.q)).map(a => ({ q: a.q, u: text(a.u, 20) }));
+      addItem({ name: name[0].toUpperCase() + name.slice(1), amounts, section: l.section, store_id: l.store_id, sources: lines(l.recipes), actor });
+    }
+    for (const id of b.plan_ids || []) run('UPDATE plan SET listed_at=? WHERE id=?', Date.now(), String(id));
+  });
+  for (const l of b.lines || []) listChanged(actor, text(l.name, 60), 'added');
+});
+on('PATCH', '/items/:id', ({ b, id, actor }) => {
+  const i = row('items', id), o = {};
+  if (has(b, 'checked')) { o.checked_at = b.checked ? Date.now() : null; o.checked_by = b.checked ? actor || null : null; }
+  if (has(b, 'name')) { o.name = need(text(b.name, 120), 'Type a name.'); o.key = keyOf(o.name); }
+  if (has(b, 'amount_text')) { o.amounts = S(parseAmounts(b.amount_text)); if (b.amount_text.trim() && o.amounts === '[]') throw new Bad('Write the amount with a number first, like “2 lb”.'); }
+  if (has(b, 'section') && SECTIONS.includes(b.section)) o.section = b.section;
+  if (has(b, 'store_id')) o.store_id = row('stores', b.store_id).id;
+  update('items', id, o);
+  if ((o.section && o.section !== i.section) || (o.store_id && o.store_id !== i.store_id)) learn(o.key || i.key, o.section !== i.section ? o.section ?? null : null, o.store_id !== i.store_id ? o.store_id ?? null : null);
+});
+on('DELETE', '/items/:id', ({ id, actor }) => { const i = row('items', id); run('DELETE FROM items WHERE id=?', id); if (!i.checked_at) listChanged(actor, i.name, 'removed'); });
+on('POST', '/items/clear', ({ b }) => { b.store_id ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
+
+on('POST', '/chores', ({ b }) => { const id = uid(); insert('chores', { id, created_at: Date.now(), ...choreFields(b) }); return { id }; });
+on('PATCH', '/chores/:id', ({ b, id }) => { update('chores', id, choreFields(b, row('chores', id))); });
+on('DELETE', '/chores/:id', ({ id }) => { row('chores', id); update('chores', id, { deleted: 1 }); });
+on('POST', '/chores/:id/complete', ({ b, id, actor }) => complete(id, b, actor));
+on('POST', '/chores/:id/skip', ({ id }) => {
+  const c = chore(row('chores', id)); if (c.repeat_type === 'none') throw new Bad('A one-time chore can only be finished or deleted.');
+  update('chores', id, { next_due: nextDue(c, maxToday(c.next_due), c.next_due) });
+});
+const maxToday = d => d && d > today() ? d : today();
+on('GET', '/completions', ({ q }) => {
+  const before = isDate(q.get('before')) ? q.get('before') : '9999-12-31';
+  const days = all('SELECT DISTINCT done_on d FROM completions WHERE done_on<? ORDER BY d DESC LIMIT 14', before).map(r => r.d);
+  return { rows: days.length ? all('SELECT * FROM completions WHERE done_on<? AND done_on>=? ORDER BY done_on DESC, logged_at DESC', before, days.at(-1)) : [], next: days.length === 14 ? days.at(-1) : null };
+});
+on('PATCH', '/completions/:id', ({ b, id, actor }) => tx(() => {
+  const k = row('completions', id); if (k.removed_at) throw new Bad('That entry was already removed.', 409);
+  const wasLast = latest(k.chore_id)?.id === id, o = { edited_by: actor || null, edited_at: Date.now() };
+  if (has(b, 'member_id')) o.member_id = member(b.member_id).id;
+  if (has(b, 'done_on')) { o.done_on = day(b.done_on); if (o.done_on > today()) throw new Bad("You can't log a chore for a future day."); }
+  if (has(b, 'points')) o.points = int(b.points, 0, 100, k.points);
+  update('completions', id, o);
+  const c = chore(row('chores', k.chore_id)), n = { ...k, ...o };
+  if (wasLast && latest(k.chore_id).id === id && (n.member_id !== k.member_id || n.done_on !== k.done_on)) update('chores', c.id, afterDone(c, n.member_id, n.done_on, k.due_before, k.turn_before));
+}));
+on('DELETE', '/completions/:id', ({ id, actor }) => tx(() => {
+  const k = row('completions', id); if (k.removed_at) return;
+  const wasLast = latest(k.chore_id)?.id === id;
+  update('completions', id, { removed_by: actor || null, removed_at: Date.now() });
+  // Taking back the newest entry puts the chore back exactly as it was.
+  if (wasLast) { const c = chore(row('chores', k.chore_id)); update('chores', c.id, { next_due: k.due_before, turn: c.mode === 'rotate' ? (c.rotation.includes(k.turn_before) ? k.turn_before : c.turn) : null, archived: 0 }); }
+}));
+on('GET', '/scores', () => scores());
+
+on('POST', '/recipes/import', async ({ b }) => {
+  const url = safeUrl(b.url), dup = all("SELECT id,title,source_url FROM recipes WHERE deleted=0 AND source_url<>''").find(r => sameUrl(r.source_url) === sameUrl(url.href));
+  if (dup) return { duplicate: { id: dup.id, title: dup.title } };
+  return { recipe: await importRecipe(url.href) };
+});
+on('POST', '/recipes', async ({ b }) => { const o = recipeFields(b), id = uid(); o.image = await imageFrom(b); insert('recipes', { id, created_at: Date.now(), ...o }); return { id }; });
+on('GET', '/recipes/:id', ({ id }) => recipe(id));
+on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
+on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('recipes', id, { deleted: 1 }); run('DELETE FROM plan WHERE recipe_id=? AND date>?', id, today()); }));
+
+on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), q.get('meal') === 'lunch' ? 'lunch' : 'dinner'));
+on('POST', '/plan', ({ b }) => { const p = planEntry(b); insert('plan', p); return { id: p.id }; });
+on('PATCH', '/plan/:id', ({ b, id }) => { row('plan', id); const o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; update('plan', id, o); });
+on('DELETE', '/plan/:id', ({ id }) => { row('plan', id); run('DELETE FROM plan WHERE id=?', id); });
+on('POST', '/plan/fill', ({ b }) => {
+  const from = day(b.from) < today() ? today() : b.from, to = day(b.to); if (diffDays(to, from) > 31) throw new Bad('Plan up to a month at a time.');
+  const ids = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    if (get("SELECT id FROM plan WHERE date=? AND meal='dinner'", d)) continue;
+    const s = suggestions(d, 'dinner', { limit: 1 })[0]; if (!s) continue;
+    const p = planEntry({ date: d, meal: 'dinner', recipe_id: s.recipe_id }); insert('plan', p); ids.push(p.id);
+  }
+  return { ids };
+});
+on('POST', '/plan/undo-fill', ({ b }) => { for (const id of b.ids || []) run('DELETE FROM plan WHERE id=?', String(id)); });
+on('GET', '/ingredients', ({ q }) => {
+  if (q.get('recipe')) { const r = row('recipes', q.get('recipe')); return { lines: gather([{ recipe_id: r.id, servings: int(q.get('servings'), 1, 99) }]), entries: [] }; }
+  const e = all('SELECT * FROM plan WHERE recipe_id IS NOT NULL AND skipped=0 AND listed_at IS NULL AND date BETWEEN ? AND ? ORDER BY date', day(q.get('from')), day(q.get('to')));
+  return { lines: gather(e), entries: e.map(({ id, title, date, meal }) => ({ id, title, date, meal })) };
+});
+
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import']);
+on('POST', '/push/subscribe', ({ b, actor }) => {
+  member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
+  if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');
+  run('INSERT INTO push_subs VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET member_id=excluded.member_id, sub=excluded.sub', u.href, actor, S({ endpoint: u.href, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }), Date.now());
+});
+on('POST', '/push/unsubscribe', ({ b }) => { run('DELETE FROM push_subs WHERE endpoint=?', String(b.endpoint)); });
+on('POST', '/push/test', async ({ actor }) => ({ sent: await notify(member(actor).id, null, { title: 'HomeChore', body: 'Notifications work on this phone.', url: '/', tag: 'test' }) }));
+
+/* ---------- HTTP ---------- */
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml', webmanifest: 'application/manifest+json', woff2: 'font/woff2' };
+const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" };
+function send(req, res, code, body, headers = {}) {
+  const h = { ...SAFE, ...headers };
+  if (body.length > 1200 && /text|json|javascript/.test(h['content-type']) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) { body = zlib.gzipSync(body); h['content-encoding'] = 'gzip'; h.vary = 'accept-encoding'; }
+  res.writeHead(code, { ...h, 'content-length': Buffer.byteLength(body) }); res.end(req.method === 'HEAD' ? undefined : body);
+}
+const json = (req, res, code, o) => send(req, res, code, Buffer.from(S(o ?? { ok: true })), { 'content-type': 'application/json', 'cache-control': 'no-store' });
+const readBody = req => new Promise((ok, no) => {
+  let size = 0; const c = [];
+  req.on('data', d => { size += d.length; if (size > 12e6) { no(new Bad('That upload is too large.', 413)); req.destroy(); } else c.push(d); });
+  req.on('end', () => { try { const v = c.length ? J(Buffer.concat(c).toString()) : {}; if (!v || typeof v !== 'object' || Array.isArray(v)) throw 0; ok(v); } catch { no(new Bad('Invalid request.')); } }); req.on('error', no);
+});
+function file(req, res, f, cache) {
+  let body; try { body = fs.readFileSync(f); } catch { return send(req, res, 404, 'Not found', { 'content-type': 'text/plain' }); }
+  const etag = '"' + createHash('sha1').update(body).digest('hex').slice(0, 16) + '"';
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': cache }); return res.end(); }
+  send(req, res, 200, body, { 'content-type': TYPES[path.extname(f).slice(1)] || 'application/octet-stream', 'cache-control': cache, etag });
+}
+export const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x'), p = url.pathname;
+    if (p === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, { ...SAFE, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write('retry: 3000\n\n');
+      streams.add(res); return req.on('close', () => streams.delete(res));
+    }
+    if (p === '/api/backup' && req.method === 'GET') {
+      const f = backup(today()); return send(req, res, 200, fs.readFileSync(f), { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${path.basename(f)}"`, 'cache-control': 'no-store' });
+    }
+    if (p.startsWith('/api/')) {
+      for (const [m, re, fn] of R) {
+        const hit = m === req.method && re.exec(p); if (!hit) continue;
+        // Browsers only allow this header from our own page, so other websites can't make changes.
+        if (m !== 'GET' && req.headers['x-homechore'] !== '1') throw new Bad('Not allowed.', 403);
+        const actor = get('SELECT id FROM members WHERE id=? AND active=1', String(req.headers['x-member'] || ''))?.id;
+        const out = await fn({ b: m === 'GET' ? {} : await readBody(req), id: hit[1], q: url.searchParams, actor });
+        json(req, res, 200, out); if (m !== 'GET' && !quiet.has(p)) changed(); return;
+      }
+      throw new Bad('Not found.', 404);
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, 'Not allowed', { 'content-type': 'text/plain' });
+    const img = /^\/images\/([\w]+\.(?:jpg|png|webp|avif))$/.exec(p);
+    if (img) return file(req, res, path.join(DATA, 'images', img[1]), 'private, max-age=31536000, immutable');
+    const rel = p === '/' ? 'index.html' : p.slice(1);
+    if (!/^[\w-]+(\.[\w-]+)+$/.test(rel)) return send(req, res, 404, 'Not found', { 'content-type': 'text/plain' });
+    file(req, res, path.join(PUBLIC, rel), 'no-cache');
+  } catch (e) {
+    const known = e instanceof Bad || e instanceof ImportError; if (!known) console.error(e);
+    if (!res.headersSent) json(req, res, known ? e.code || 422 : 500, { error: known ? e.message : 'Something went wrong on the server. Try again.' });
+  }
+});
+
+/* ---------- once a minute: reminders and nightly backup ---------- */
+export function tick(now = new Date()) {
+  const t = today(now), c = clock(now), mins = s => +s.slice(0, 2) * 60 + +s.slice(3);
+  const late = mins(c) - mins(setting('remind_at', '09:00'));
+  if (late >= 0 && late < 120 && setting('reminded_on') !== t) {
+    setSetting('reminded_on', t);
+    const due = all('SELECT * FROM chores WHERE deleted=0 AND archived=0 AND next_due<=? ORDER BY next_due', t);
+    for (const m of activeMembers()) {
+      const mine = due.filter(x => !x.turn || x.turn === m.id); if (!mine.length) continue;
+      notify(m.id, 'due', { title: mine.length === 1 ? 'Chore due today' : `${mine.length} chores due today`, body: mine.slice(0, 4).map(x => x.title).join(', ') + (mine.length > 4 ? ` and ${mine.length - 4} more` : ''), url: '/#chores', tag: 'due' });
+    }
+  }
+  if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
+}
+const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };
+const PORT = Number(process.env.PORT || 8090);
+server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
+setInterval(safeTick, 60000).unref();
+const stop = () => { for (const r of streams) r.end(); server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
+process.on('SIGTERM', stop); process.on('SIGINT', stop);

@@ -1,0 +1,34 @@
+import { DatabaseSync } from 'node:sqlite'; import fs from 'node:fs'; import path from 'node:path';
+export const DATA = process.env.DATA_DIR || path.resolve('data');
+for (const d of ['', 'images', 'backups']) fs.mkdirSync(path.join(DATA, d), { recursive: true });
+export const db = new DatabaseSync(path.join(DATA, 'homechore.db'));
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0, notify TEXT NOT NULL DEFAULT '{}', active INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS stores(id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL, amounts TEXT NOT NULL DEFAULT '[]', section TEXT NOT NULL, store_id TEXT NOT NULL REFERENCES stores(id), sources TEXT NOT NULL DEFAULT '[]', added_by TEXT, added_at INTEGER NOT NULL, checked_by TEXT, checked_at INTEGER);
+CREATE TABLE IF NOT EXISTS item_memory(key TEXT PRIMARY KEY, section TEXT, store_id TEXT);
+CREATE TABLE IF NOT EXISTS pantry(key TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chores(id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', points INTEGER NOT NULL DEFAULT 1, repeat_type TEXT NOT NULL DEFAULT 'none', repeat_every INTEGER, repeat_days TEXT NOT NULL DEFAULT '[]', mode TEXT NOT NULL DEFAULT 'anyone', rotation TEXT NOT NULL DEFAULT '[]', turn TEXT, next_due TEXT, archived INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS completions(id TEXT PRIMARY KEY, chore_id TEXT NOT NULL REFERENCES chores(id), title TEXT NOT NULL, member_id TEXT NOT NULL REFERENCES members(id), done_on TEXT NOT NULL, points INTEGER NOT NULL, logged_by TEXT, logged_at INTEGER NOT NULL, due_before TEXT, turn_before TEXT, edited_by TEXT, edited_at INTEGER, removed_by TEXT, removed_at INTEGER);
+CREATE INDEX IF NOT EXISTS comp_day ON completions(done_on);
+CREATE TABLE IF NOT EXISTS recipes(id TEXT PRIMARY KEY, title TEXT NOT NULL, source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '', servings INTEGER, prep_min INTEGER, cook_min INTEGER, total_min INTEGER, ingredients TEXT NOT NULL DEFAULT '[]', steps TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '', meal TEXT NOT NULL DEFAULT 'any', favorite INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY, date TEXT NOT NULL, meal TEXT NOT NULL, recipe_id TEXT REFERENCES recipes(id), title TEXT NOT NULL, servings INTEGER, listed_at INTEGER, skipped INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS plan_day ON plan(date);
+CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, member_id TEXT NOT NULL, sub TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+const cache = new Map();
+const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
+export const all = (sql, ...a) => st(sql).all(...a);
+export const get = (sql, ...a) => st(sql).get(...a);
+export const run = (sql, ...a) => st(sql).run(...a);
+export function tx(fn) { db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
+export const insert = (t, o) => run(`INSERT INTO ${t}(${Object.keys(o)}) VALUES(${Object.keys(o).map(() => '?')})`, ...Object.values(o));
+export const update = (t, id, o) => Object.keys(o).length && run(`UPDATE ${t} SET ${Object.keys(o).map(k => k + '=?')} WHERE id=?`, ...Object.values(o), id);
+export const setting = (k, d) => { const r = get('SELECT value FROM settings WHERE key=?', k); return r ? JSON.parse(r.value) : d; };
+export const setSetting = (k, v) => run('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, JSON.stringify(v));
+export function backup(day) {
+  const dir = path.join(DATA, 'backups'), f = path.join(dir, `homechore-${day}.db`);
+  fs.rmSync(f, { force: true }); db.prepare('VACUUM INTO ?').run(f);
+  for (const old of fs.readdirSync(dir).filter(x => /^homechore-[\d-]+\.db$/.test(x)).sort().slice(0, -14)) fs.rmSync(path.join(dir, old));
+  return f;
+}
