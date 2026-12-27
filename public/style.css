@@ -217,3 +217,16 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 .matches{margin:-6px 0 18px}.matches .li{min-height:50px;color:inherit}.matches svg{color:var(--rim)}
 .againrow{margin-bottom:12px}.againrow h3{margin:0 2px 8px;color:var(--soft)}.againrow .chips{margin-bottom:0}
 @media(min-width:900px){.againrow{margin-bottom:20px}}
+
+/* Cost and health */
+.worth{display:block;margin-top:4px}.tag.healthy{background:#c5f0d8;color:#0c4a2b}.tag.balanced{background:#ffe9a8;color:#4b3700}.tag.rich{background:#ffd9d0;color:#74200f}
+.facts2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:18px}.fact{display:grid;align-content:start;gap:3px;text-align:left;padding:14px;border-radius:20px;background:var(--panel);box-shadow:0 4px 0 var(--edge);transition:transform .09s}.fact:active{transform:translateY(3px)}
+.fact b{font:800 25px/1.1 var(--head)}.fact span{font-size:15px;line-height:1.3}.fact small{color:var(--soft);font-size:13px;margin-top:4px}.fact.healthy{background:#c5f0d8;color:#0c4a2b}.fact.balanced{background:#ffe9a8;color:#4b3700}.fact.rich{background:#ffd9d0;color:#74200f}.fact.healthy small,.fact.balanced small,.fact.rich small{color:inherit;opacity:.8}.fact:only-child{grid-column:1/-1}
+.spend{text-align:center;margin:-4px 0 14px;font-size:16px;color:var(--soft)}.spend b{color:var(--ink);font:750 19px/1 var(--head)}
+
+/* Amount editor */
+.amount{display:grid;gap:12px;background:var(--panel);border-radius:20px;padding:14px;box-shadow:0 3px 0 var(--edge)}#amounts{display:grid;gap:12px}
+.amount-top{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}.amount .step{gap:8px}.amount .step button{width:48px;height:48px}.amount .step input:not([type=checkbox]):not([type=radio]){width:70px}
+.amount .picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:7px}.amount .picks span{padding:0;font-size:21px}.amount .picks label:first-child span{font-size:14px}
+.li button.amt{min-height:44px;min-width:44px;padding:0 4px}.amt i{font-style:normal;font-size:14px;opacity:.75}
+@media(max-width:374px){.amount-top{grid-template-columns:1fr}}

@@ -4,6 +4,7 @@ const { server, tick } = await import('../src/server.js'); const { today, addDay
 await new Promise(r => server.listening ? r() : server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`; let me = '';
 const api = async (m, p, b, want = 200) => { const r = await fetch(base + '/api' + p, { method: m, headers: { 'x-homechore': '1', 'x-member': me, 'content-type': 'application/json' }, body: b && JSON.stringify(b) }); const j = await r.json(); assert.equal(r.status, want, `${m} ${p}: ${JSON.stringify(j)}`); return j; };
+const low = x => x.toLowerCase();
 const st = () => api('GET', '/state'); let A, B; const t = today();
 after(() => { server.closeAllConnections(); server.close(); fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }); setTimeout(() => process.exit(), 50); });
 
@@ -34,13 +35,13 @@ test('recipe import, plan, combined shopping list', async () => {
 });
 test('shopping: merge, retry, stores, memory', async () => {
   const id = 'aaaaaaaa-1111'; await api('POST', '/items', { id, text: '2 lb chicken' }); await api('POST', '/items', { id, text: '2 lb chicken' }); await api('POST', '/items', { text: '1 lb Chicken' });
-  const find = async n => (await st()).items.filter(i => i.name === n); assert.equal((await find('Chicken'))[0].amount_text, '3 lb');
+  const find = async n => (await st()).items.filter(i => low(i.name) === low(n)); assert.equal((await find('Chicken'))[0].amount_text, '3 lb');
   const costco = (await api('POST', '/stores', { name: 'Costco' })).id; await api('PATCH', '/items/' + id, { store_id: costco, section: 'Frozen' }); await api('PATCH', '/items/' + id, { checked: true }); await api('POST', '/items/clear', { store_id: costco });
   await api('POST', '/items', { text: 'chicken' }); const c = (await find('Chicken'))[0]; assert.deepEqual([c.store_id, c.section], [costco, 'Frozen']);
   await api('DELETE', '/stores/' + costco, {}); assert.notEqual((await find('Chicken'))[0].store_id, costco);
 });
 test('fill open dinners and undo', async () => { for (const n of ['A', 'B', 'C']) await api('POST', '/recipes', { title: n }); const r = await api('POST', '/plan/fill', { from: t, to: addDays(t, 6) }); assert.ok(r.ids.length >= 3); const p = (await st()).plan.filter(x => r.ids.includes(x.id)); assert.equal(new Set(p.map(x => x.recipe_id)).size, p.length); await api('POST', '/plan/undo-fill', { ids: r.ids }); });
-test('leaving keeps history and fixes turns', async () => { await api('DELETE', '/members/' + B, {}); const c = (await st()).chores.find(x => x.title === 'Trash'); assert.equal(c.mode, 'anyone'); await api('DELETE', '/members/' + A, {}, 400); });
+test('leaving keeps history and fixes turns', async () => { await api('DELETE', '/members/' + B, {}); const c = (await st()).chores.find(x => low(x.title) === low('Trash')); assert.equal(c.mode, 'anyone'); await api('DELETE', '/members/' + A, {}, 400); });
 test('backup and paths', async () => { const r = await fetch(base + '/api/backup'); assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3'); assert.equal((await fetch(base + '/..%2fpackage.json')).status, 404); tick(); });
 test('photos, examples and upgrades', async () => {
   const s = await st(); assert.ok(s.chores.filter(c => c.example).length >= 5, 'examples are added at setup'); const ex = s.chores.find(c => c.example && c.repeat_type === 'days');
@@ -61,7 +62,7 @@ test('sides are kept out of meal suggestions but can join a meal', async () => {
 test('planning shops, changing and removing keep the list right', async () => {
   for (const i of (await st()).items) await api('DELETE', '/items/' + i.id, {});
   const a = (await api('POST', '/recipes', { title: 'Curry', servings: 4, ingredients: '2 onions\n1 lb chicken thighs\n1 tsp salt' })).id, b = (await api('POST', '/recipes', { title: 'Stew', servings: 4, ingredients: '1 onion\n2 lb beef chuck' })).id;
-  const find = async n => (await st()).items.find(i => i.name === n), D = addDays(t, 50);
+  const find = async n => (await st()).items.find(i => low(i.name) === low(n)), D = addDays(t, 50);
   const pa = await api('POST', '/plan', { date: D, meal: 'dinner', recipe_id: a }), pb = await api('POST', '/plan', { date: D, meal: 'lunch', recipe_id: b });
   assert.equal(pa.listed, 2); assert.equal((await st()).items.length, 3); assert.equal((await find('Onions')).amount_text, '3'); assert.deepEqual((await find('Onions')).sources, ['Curry', 'Stew']);
   await api('POST', '/items', { text: '1 onion' }); assert.equal((await find('Onions')).amount_text, '4');
@@ -71,7 +72,7 @@ test('planning shops, changing and removing keep the list right', async () => {
   assert.equal((await api('POST', '/plan', { date: t, meal: 'dinner', recipe_id: a, had: true })).listed, 0);
 });
 test('all items covers every store', async () => {
-  const every = (await st()).settings.all_store, find = async n => (await st()).items.find(i => i.name === n); assert.equal((await st()).stores[0].name, 'All items');
+  const every = (await st()).settings.all_store, find = async n => (await st()).items.find(i => low(i.name) === low(n)); assert.equal((await st()).stores[0].name, 'All Items');
   await api('POST', '/items', { text: 'batteries', store_id: every }); assert.equal((await find('Batteries')).store_id, every);
   const target = (await api('POST', '/stores', { name: 'Target' })).id; await api('POST', '/items', { text: '2 batteries', store_id: target }); const b = await find('Batteries'); assert.deepEqual([b.store_id, b.amount_text, (await st()).items.filter(i => i.key === 'battery').length], [target, '2', 1]);
   await api('PATCH', '/stores/' + every, { name: 'x' }, 400); await api('DELETE', '/stores/' + every, {}, 400); await api('DELETE', '/stores/' + target, {}); assert.equal((await find('Batteries')).store_id, every);
@@ -95,10 +96,10 @@ test('sides sit under a main and follow it; snacks belong to the week', async ()
   const nut = (await api('POST', '/recipes', { title: 'Trail mix', ingredients: '1 cup cashews' })).id; assert.deepEqual((await api('GET', '/recipes/' + nut)).tags, ['snack']);
   const ids = async q => (await api('GET', `/suggestions?date=${D}&${q}`)).map(x => x.recipe_id); assert.ok((await ids('meal=snack')).includes(nut)); assert.ok(!(await ids('meal=dinner')).includes(nut)); assert.ok(!(await ids('meal=dinner&kind=extra')).includes(nut));
   const a = await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: nut }), b = await api('POST', '/plan', { date: D, meal: 'snack', title: '2 boxes granola bars' }); assert.deepEqual([a.listed, b.listed], [1, 1]);
-  const bars = (await st()).items.find(i => i.name === 'Granola bars'); assert.equal(bars.amount_text, '2 boxes'); await api('DELETE', '/plan/' + b.id, {}); assert.ok(!(await st()).items.some(i => i.id === bars.id));
+  const bars = (await st()).items.find(i => low(i.name) === low('Granola bars')); assert.equal(bars.amount_text, '2 boxes'); await api('DELETE', '/plan/' + b.id, {}); assert.ok(!(await st()).items.some(i => i.id === bars.id));
 });
 test('items and their stores are remembered', async () => {
-  const store = (await api('POST', '/stores', { name: 'Sprouts' })).id, find = async () => (await st()).items.find(i => i.name === 'Garlic'), known = async () => (await st()).known.find(k => k.key === 'garlic');
+  const store = (await api('POST', '/stores', { name: 'Sprouts' })).id, find = async () => (await st()).items.find(i => low(i.name) === low('Garlic')), known = async () => (await st()).known.find(k => k.key === 'garlic');
   for (const i of (await st()).items) await api('DELETE', '/items/' + i.id, {});
   await api('POST', '/items', { text: 'garlic' }); await api('PATCH', '/items/' + (await find()).id, { store_id: store }); await api('PATCH', '/items/' + (await find()).id, { checked: true }); await api('POST', '/items/clear', {});
   assert.equal((await known()).times, 1); assert.equal((await known()).store_id, store);
@@ -107,14 +108,27 @@ test('items and their stores are remembered', async () => {
   await api('POST', '/items/forget', { key: 'garlic' }); assert.equal(await known(), undefined);
 });
 test('every snack reaches the shopping list', async () => {
-  const D = addDays(t, 90), plain = (await api('POST', '/recipes', { title: 'Mystery bites', tags: ['snack'] })).id, has = async n => (await st()).items.some(i => i.name === n);
+  const D = addDays(t, 90), plain = (await api('POST', '/recipes', { title: 'Mystery bites', tags: ['snack'] })).id, has = async n => (await st()).items.some(i => low(i.name) === low(n));
   await api('PATCH', '/settings', { auto_list: false }); const a = await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: plain }); await api('POST', '/plan', { date: D, meal: 'snack', title: 'Pretzels' }); await api('POST', '/plan', { date: D, meal: 'dinner', title: 'Eating out' });
   assert.ok(await has('Mystery bites')); assert.ok(await has('Pretzels')); assert.ok(!(await has('Eating out'))); await api('DELETE', '/plan/' + a.id, {}); assert.ok(!(await has('Mystery bites'))); await api('PATCH', '/settings', { auto_list: true });
 });
 test('typed snacks are saved as items to buy', async () => {
-  const D = addDays(t, 100), lib = async n => (await st()).recipes.filter(r => r.title === n), store = (await api('POST', '/stores', { name: 'Smiths' })).id;
-  await api('POST', '/plan', { date: D, meal: 'snack', title: '2 boxes fig bars' }); assert.equal((await lib('Fig bars')).length, 1); let s = await st(); assert.equal(s.items.find(i => i.name === 'Fig bars').amount_text, '2 boxes'); assert.equal(s.plan.find(p => p.date === D).title, '2 boxes fig bars');
+  const D = addDays(t, 100), lib = async n => (await st()).recipes.filter(r => low(r.title) === low(n)), store = (await api('POST', '/stores', { name: 'Smiths' })).id;
+  await api('POST', '/plan', { date: D, meal: 'snack', title: '2 boxes fig bars' }); assert.equal((await lib('Fig bars')).length, 1); let s = await st(); assert.equal(s.items.find(i => low(i.name) === low('Fig bars')).amount_text, '2 boxes'); assert.equal(s.plan.find(p => p.date === D).title, '2 Boxes Fig Bars');
   await api('POST', '/plan', { date: addDays(D, 7), meal: 'snack', title: 'fig bar' }); assert.equal((await lib('Fig bars')).length, 1, 'no duplicate');
   const { id } = await api('POST', '/snacks', { name: 'Cheese puffs', store_id: store }); assert.equal((await lib('Cheese puffs'))[0].store_id, store);
-  await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: id }); assert.equal((await st()).items.find(i => i.name === 'Cheese puffs').store_id, store);
+  await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: id }); assert.equal((await st()).items.find(i => low(i.name) === low('Cheese puffs')).store_id, store);
+});
+test('your own prices are used, and promos count while they last', async () => {
+  const id = (await api('POST', '/recipes', { title: 'Beef bowls', servings: 2, ingredients: '1 lb ground beef', nutrition: { sodiumContent: '900 mg', fiberContent: '2 g', proteinContent: '40 g' } })).id, val = async () => (await api('GET', '/recipes/' + id)).value;
+  assert.equal((await val()).cost, 6.76); assert.equal((await val()).health.site, true);
+  await api('POST', '/prices', { name: 'ground beef', price: '$4.00', amount: '1 lb' }); assert.equal((await val()).per, 2); assert.equal((await st()).recipes.find(r => r.id === id).per, 2);
+  const { run } = await import('../src/db.js'); run("INSERT INTO prices(key,source,name,price,q,u,promo_price,promo_until,updated_at) VALUES('ground beef','kroger','Ground beef',5,1,'lb',3,?,0)", t); assert.equal((await val()).cost, 3);
+  run("UPDATE prices SET promo_until=? WHERE source='kroger'", addDays(t, -1)); assert.equal((await val()).cost, 4); await api('POST', '/prices', { name: 'ground beef', price: '' }); assert.equal((await val()).cost, 5);
+  await api('POST', '/prices', { name: 'x', price: 'free' }, 400); await api('PATCH', '/recipes/' + id, { ingredients: '2 lb ground beef' }); assert.equal((await val()).health?.site, false);
+});
+test('staples are added and removed one at a time', async () => {
+  const has = async n => (await st()).pantry.includes(n); await api('POST', '/pantry', { name: 'soy sauce' }); await api('POST', '/pantry', { name: 'Soy Sauce' }); assert.equal((await st()).pantry.filter(p => p === 'Soy Sauce').length, 1);
+  const r = (await api('POST', '/recipes', { title: 'Noodles', ingredients: '8 oz noodles\n2 tbsp soy sauce' })).id; assert.equal((await api('POST', '/plan', { date: addDays(t, 110), meal: 'dinner', recipe_id: r })).listed, 1);
+  await api('POST', '/pantry/remove', { name: 'Soy Sauce' }); assert.ok(!(await has('Soy Sauce'))); const { id } = await api('POST', '/items', { text: 'cumin' }); await api('POST', '/pantry', { name: 'Cumin', item_id: id }); assert.ok(await has('Cumin')); assert.ok(!(await st()).items.some(i => i.id === id)); await api('POST', '/pantry', { name: ' ' }, 400);
 });

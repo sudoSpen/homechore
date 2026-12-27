@@ -39,3 +39,19 @@ test('recipe pages', () => {
 });
 test('private addresses are blocked', () => { for (const ip of ['192.168.1.1', '127.0.0.1', '100.100.1.1', '::1', '::ffff:10.0.0.1']) eq(isPrivate(ip), true, ip); eq(isPrivate('8.8.8.8'), false); });
 test('recipe type guesses', async () => { const { guessTags } = await import('../src/tags.js'); for (const [a, want, c] of [['Caesar Salad', 'side,salad'], ['Chicken Taco Salad', 'meal,salad'], ['Chocolate Chip Cookies', 'dessert'], ['Chicken Pot Pie', 'meal'], ['Shepherd\u2019s Pie', 'meal'], ['Garlic Bread', 'bread'], ['Spinach Artichoke Dip', 'appetizer'], ['White Chicken Chili', 'meal,soup'], ['Baked Ziti', 'meal'], ['Honey Carrots', 'side', 'Side Dish'], ['Egg Roll in a Bowl', 'meal'], ['French Dip Sandwiches', 'meal']]) eq(guessTags(a, c).join(), want, a); });
+test('cost and health', async () => {
+  const { valueOf, lookup, cleanNutrition } = await import('../src/value.js');
+  const v = valueOf({ servings: 4, ingredients: ['1 lb ground beef', '2 cups water', 'For the top:', '1 cup shredded cheddar cheese'] }); assert.equal(v.lines.length, 2); assert.ok(Math.abs(v.cost - 8.2) < .1, String(v.cost)); assert.equal(v.per, Math.round(v.cost / 4 * 100) / 100);
+  const own = new Map([['ground beef', { price: 10, q: 2, u: 'lb' }]]), o = valueOf({ servings: 4, ingredients: ['1 lb ground beef'] }, own); assert.equal(o.cost, 5); assert.equal(o.lines[0].yours, true);
+  for (const [a, k] of [['garlic powder', 'spice'], ['black pepper', 'spice'], ['ground beef', 'red'], ['peanut butter', 'nut'], ['green onions', 'veg'], ['salted butter', 'butter']]) assert.equal(lookup(a).kind, k, a);
+  assert.equal(valueOf({ servings: 4, ingredients: ['4 cups broccoli', '1 lb chicken breast', '1 cup brown rice'] }).health.label, 'Healthy'); assert.equal(valueOf({ servings: 6, ingredients: ['1 cup butter', '2 cups sugar', '2 cups flour'] }).health.label, 'Rich');
+  assert.equal(valueOf({ servings: 4, ingredients: ['1 cup zorblax', '2 frumps'] }).health, null); assert.equal(valueOf({ servings: 4, ingredients: ['1 cup zorblax', '2 frumps'] }).rough, true);
+  eq(cleanNutrition({ sodiumContent: '1,200 mg', saturatedFatContent: '5 g', fiberContent: '3g', proteinContent: 'lots', sugarContent: '900000 g' }), { sodium: 1200, sat: 5, fiber: 3 });
+});
+test('cost and health sway suggestions and say why', () => {
+  const recipes = ['cheap', 'dear', 'mid'].map(id => ({ id, title: id, favorite: 0, meal: 'any' })), h = (score, label, good, bad) => ({ score, label, good, bad });
+  const value = new Map([['cheap', { per: 1, health: h(80, 'Healthy', ['high in fiber'], []) }], ['dear', { per: 9, health: h(25, 'Rich', [], ['high in salt']) }], ['mid', { per: 4, health: null }]]);
+  const s = suggest({ recipes, had: new Map(), planned: new Map(), date: '2026-12-28', meal: 'dinner', today: '2026-12-27', value, costWeight: .8, healthWeight: .8 }); eq(s.map(x => x.recipe_id), ['cheap', 'mid', 'dear']);
+  assert.match(s[0].reason, /Costs less than most, about \$1\.00 a serving\. Healthy: high in fiber/); assert.match(s[2].reason, /Costs more than most.*rich side, high in salt/);
+});
+test('names are capitalized', async () => { const { titleCase: c } = await import('../src/names.js'); for (const [a, b] of [['peanut butter and jelly', 'Peanut Butter and Jelly'], ['take out the trash', 'Take Out the Trash'], ['a bowl of BBQ chicken', 'A Bowl of BBQ Chicken'], ['all-purpose flour', 'All-Purpose Flour'], ['Mac And Cheese', 'Mac and Cheese'], ['roast (cooking classy)', 'Roast (Cooking Classy)'], ['shepherd\u2019s pie', 'Shepherd\u2019s Pie'], ['jalape\u00f1o dip', 'Jalape\u00f1o Dip'], ['7-up', '7-Up']]) eq(c(a), b); });

@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'; import fs from 'node:fs'; import path from 'node:path'; import { guessTags } from './tags.js';
+import { DatabaseSync } from 'node:sqlite'; import fs from 'node:fs'; import path from 'node:path'; import { guessTags } from './tags.js'; import { titleCase } from './names.js';
 export const DATA = process.env.DATA_DIR || path.resolve('data');
 for (const d of ['', 'images', 'backups']) fs.mkdirSync(path.join(DATA, d), { recursive: true });
 export const db = new DatabaseSync(path.join(DATA, 'homechore.db'));
@@ -27,6 +27,10 @@ if (!db.prepare('PRAGMA table_info(item_memory)').all().some(x => x.name === 'na
   addColumn('item_memory', 'name', "TEXT NOT NULL DEFAULT ''"); addColumn('item_memory', 'times', 'INTEGER NOT NULL DEFAULT 0'); addColumn('item_memory', 'last_at', 'INTEGER NOT NULL DEFAULT 0');
   db.exec("INSERT INTO item_memory(key,name,last_at) SELECT key,name,added_at FROM items WHERE 1 ON CONFLICT(key) DO UPDATE SET name=excluded.name");
 }
+// Known prices by item. source is 'you' for ones typed in; a store feed (Kroger is planned) can add its own rows,
+// with promo_price counting until promo_until. Your own price wins over a feed, except while a promo is on.
+db.exec(`CREATE TABLE IF NOT EXISTS prices(key TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'you', name TEXT NOT NULL, price REAL NOT NULL, q REAL NOT NULL, u TEXT NOT NULL DEFAULT '', promo_price REAL, promo_until TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(key, source))`);
+addColumn('recipes', 'nutrition', "TEXT NOT NULL DEFAULT ''"); // '' means the website hasn't been asked yet
 // Sides belong to a main dish, so they move with it.
 if (!db.prepare('PRAGMA table_info(plan)').all().some(x => x.name === 'main_id')) {
   addColumn('plan', 'main_id', 'TEXT');
@@ -59,10 +63,16 @@ export const setSetting = (k, v) => run('INSERT INTO settings VALUES(?,?) ON CON
 export function ensureAllItems() {
   if (!get('SELECT id FROM members') || get('SELECT id FROM stores WHERE id=?', setting('all_store', ''))) return;
   const old = get("SELECT id FROM stores WHERE name='Grocery store' ORDER BY position LIMIT 1"), id = old?.id || crypto.randomUUID();
-  if (old) run("UPDATE stores SET name='All items', position=-1 WHERE id=?", id); else insert('stores', { id, name: 'All items', position: -1 });
+  if (old) run("UPDATE stores SET name='All Items', position=-1 WHERE id=?", id); else insert('stores', { id, name: 'All Items', position: -1 });
   setSetting('all_store', id); if (setting('default_store') === id) setSetting('default_store', null);
 }
 ensureAllItems();
+if (setting('names_cased') !== 1) tx(() => { // tidy names saved before capitals were automatic
+  for (const [t, c] of [['items', 'name'], ['recipes', 'title'], ['chores', 'title'], ['completions', 'title'], ['plan', 'title'], ['plan_items', 'title'], ['item_memory', 'name'], ['prices', 'name'], ['stores', 'name'], ['pantry', 'name']])
+    for (const r of db.prepare(`SELECT rowid id, ${c} v FROM ${t}`).all()) { const v = titleCase(r.v); if (v !== r.v) db.prepare(`UPDATE ${t} SET ${c}=? WHERE rowid=?`).run(v, r.id); }
+  for (const r of db.prepare('SELECT rowid id, sources, base_sources FROM items').all()) db.prepare('UPDATE items SET sources=?, base_sources=? WHERE rowid=?').run(JSON.stringify(JSON.parse(r.sources).map(titleCase)), JSON.stringify(JSON.parse(r.base_sources).map(titleCase)), r.id);
+  setSetting('names_cased', 1);
+});
 export function backup(day) {
   const dir = path.join(DATA, 'backups'), f = path.join(dir, `homechore-${day}.db`);
   fs.rmSync(f, { force: true }); db.prepare('VACUUM INTO ?').run(f);

@@ -1,5 +1,5 @@
 // Fetches a recipe page and reads the structured recipe data most recipe sites publish.
-import https from 'node:https'; import http from 'node:http'; import dns from 'node:dns'; import net from 'node:net'; import zlib from 'node:zlib'; import { guessTags } from './tags.js';
+import https from 'node:https'; import http from 'node:http'; import dns from 'node:dns'; import net from 'node:net'; import zlib from 'node:zlib'; import { guessTags } from './tags.js'; import { cleanNutrition } from './value.js';
 
 const block = new net.BlockList();
 for (const [a, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) block.addSubnet(a, p, 'ipv4');
@@ -94,7 +94,7 @@ export function parseRecipe(html, pageUrl) {
   const ingredients = arr(r.recipeIngredient ?? r.ingredients).flatMap(x => typeof x === 'string' ? (arr(r.recipeIngredient ?? r.ingredients).length === 1 ? x.split(/\n/) : [x]) : []).map(clean).filter(Boolean);
   const y = arr(r.recipeYield).map(String).map(s => /\d+/.exec(s)?.[0]).find(Boolean);
   const img = pickImage(r.image);
-  return { ...base, tags: guessTags(clean(r.name) || base.title, arr(r.recipeCategory).filter(x => typeof x === 'string').join(' ')), title: clean(r.name) || base.title, image_url: (img && abs(img)) || base.image_url, servings: y ? Math.min(+y, 99) : null, prep_min: minutes(r.prepTime), cook_min: minutes(r.cookTime), total_min: minutes(r.totalTime), ingredients, steps: steps(r.recipeInstructions), found: ingredients.length > 0 };
+  return { ...base, nutrition: cleanNutrition(r.nutrition), tags: guessTags(clean(r.name) || base.title, arr(r.recipeCategory).filter(x => typeof x === 'string').join(' ')), title: clean(r.name) || base.title, image_url: (img && abs(img)) || base.image_url, servings: y ? Math.min(+y, 99) : null, prep_min: minutes(r.prepTime), cook_min: minutes(r.cookTime), total_min: minutes(r.totalTime), ingredients, steps: steps(r.recipeInstructions), found: ingredients.length > 0 };
 }
 export async function importRecipe(u) {
   const page = await download(u);

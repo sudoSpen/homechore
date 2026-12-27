@@ -5,6 +5,8 @@ import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
 import { suggest } from './suggest.js'; import { TAGS, isMeal, fits, cleanTags, guessTags } from './tags.js';
 import { importRecipe, download, imageExt, safeUrl, ImportError } from './importer.js';
+import { titleCase } from './names.js';
+import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
@@ -29,9 +31,29 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), all_store: setting('all_store') });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
+/* ---------- what recipes cost and how healthy they are ---------- */
+function priceBook(t = today()) {
+  const book = new Map();
+  for (const p of all("SELECT * FROM prices ORDER BY source='you'")) { // yours last, so it wins
+    const promo = p.promo_price != null && (!p.promo_until || p.promo_until >= t), had = book.get(p.key), price = promo ? p.promo_price : p.price;
+    if (had?.promo && !promo) continue; book.set(p.key, { price, q: p.q, u: p.u, promo, source: p.source });
+  }
+  return book;
+}
+const valueCache = new Map(); let bookKey = '';
+function values() { // only recalculated for recipes or prices that changed
+  const book = priceBook(), k = S([...book]); if (k !== bookKey) { valueCache.clear(); bookKey = k; }
+  const out = new Map();
+  for (const r of all("SELECT id,ingredients,servings,nutrition FROM recipes WHERE deleted=0 AND ingredients<>'[]'")) {
+    const sig = r.ingredients + r.servings + r.nutrition; let c = valueCache.get(r.id);
+    if (c?.sig !== sig) valueCache.set(r.id, c = { sig, v: valueOf({ ingredients: J(r.ingredients), servings: r.servings, nutrition: r.nutrition ? J(r.nutrition) : {} }, book) });
+    if (c.v) out.set(r.id, c.v);
+  }
+  return out;
+}
 function mealHistory(t = today()) {
   const had = new Map(), planned = new Map();
   for (const p of all('SELECT recipe_id,date FROM plan WHERE recipe_id IS NOT NULL AND skipped=0 ORDER BY date')) {
@@ -40,17 +62,18 @@ function mealHistory(t = today()) {
   return { had, planned };
 }
 function state() {
-  const t = today(), { had, planned } = mealHistory(t);
+  const t = today(), { had, planned } = mealHistory(t), worth = values();
   return {
     version: VERSION, today: t, sections: SECTIONS, tags: TAGS, push_key: publicKey, settings: settings(),
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
+    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"),
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
-    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
     plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
   };
@@ -93,7 +116,7 @@ function addItem({ id, name, amounts = [], section, store_id, sources = [], acto
 }
 // Every item typed in or bought is remembered by name; buying it counts toward "buy again".
 const remember = (key, name, bought = 0) => run('INSERT INTO item_memory(key,name,times,last_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET name=excluded.name, times=MAX(0,times+?), last_at=excluded.last_at', key, name, Math.max(0, bought), Date.now(), bought);
-const upFirst = t => t[0].toUpperCase() + t.slice(1);
+const upFirst = titleCase;
 // Planning a meal shops for it, except for pantry staples.
 function listMeal(p, actor) {
   // Snacks always go on the list, even with automatic shopping for meals turned off.
@@ -117,12 +140,12 @@ function removeMeal(id) {
 function addExamples() {
   const ids = activeMembers().map(m => m.id), t = today(), two = ids.length > 1;
   const list = [['Dishes', '🍽️', 1, 'days', 1, 0, 0], ['Water the plants', '🪴', 1, 'days', 3, 0, 0], ['Take out the trash', '🗑️', 2, 'days', 7, 1, 0], ['Vacuum the living room', '🧹', 3, 'days', 7, 1, -1], ['Laundry', '🧺', 3, 'days', 4, 1, 1], ['Clean the bathroom', '🛁', 5, 'days', 14, 1, 2], ['Hang the picture frame', '🖼️', 4, 'none', null, 0, null]];
-  tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, turns, due], i) => insert('chores', { id: uid(), title, emoji, points, repeat_type, repeat_every, mode: turns && two ? 'rotate' : 'anyone', rotation: S(turns && two ? ids : []), turn: turns && two ? ids[i % ids.length] : null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
+  tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, turns, due], i) => insert('chores', { id: uid(), title: titleCase(title), emoji, points, repeat_type, repeat_every, mode: turns && two ? 'rotate' : 'anyone', rotation: S(turns && two ? ids : []), turn: turns && two ? ids[i % ids.length] : null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
 }
 function firstExamples() { if (activeMembers().length && !setting('examples_offered')) { setSetting('examples_offered', true); if (!get('SELECT id FROM chores')) addExamples(); } }
 function choreFields(b, old) {
   const o = {};
-  if (!old || has(b, 'title')) o.title = need(text(b.title, 100), 'Give the chore a name.');
+  if (!old || has(b, 'title')) o.title = titleCase(need(text(b.title, 100), 'Give the chore a name.'));
   if (has(b, 'notes')) o.notes = long(b.notes, 1000);
   if (has(b, 'emoji')) o.emoji = text(b.emoji, 16);
   if (old?.example) o.example = 0;
@@ -163,12 +186,13 @@ function complete(id, b, actor) {
 const lines = v => (Array.isArray(v) ? v : String(v ?? '').split('\n')).map(s => text(s, 1000)).filter(Boolean).slice(0, 200);
 function recipeFields(b, old) {
   const o = {};
-  if (!old || has(b, 'title')) o.title = need(text(b.title, 200), 'Give the recipe a name.');
+  if (!old || has(b, 'title')) o.title = titleCase(need(text(b.title, 200), 'Give the recipe a name.'));
   if (has(b, 'source_url')) { try { o.source_url = b.source_url ? safeUrl(b.source_url).href : ''; } catch { throw new Bad('The recipe link should start with https://'); } }
   if (has(b, 'source_name')) o.source_name = text(b.source_name, 100);
   if (o.source_url && !o.source_name && !old?.source_name) o.source_name = new URL(o.source_url).hostname.replace(/^www\./, '');
   for (const [k, hi] of [['servings', 99], ['prep_min', 9999], ['cook_min', 9999], ['total_min', 9999]]) if (has(b, k)) o[k] = int(b[k], 1, hi);
-  if (has(b, 'ingredients')) o.ingredients = S(lines(b.ingredients));
+  if (has(b, 'ingredients')) { o.ingredients = S(lines(b.ingredients)); if (old && old.ingredients !== o.ingredients && old.ingredients !== '[]') o.nutrition = '{}'; } // the website's numbers no longer describe it
+  if (has(b, 'nutrition')) o.nutrition = S(cleanNutrition(b.nutrition));
   if (has(b, 'steps')) o.steps = S(lines(b.steps));
   if (has(b, 'notes')) o.notes = long(b.notes);
   if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
@@ -187,7 +211,7 @@ async function imageFrom(b) {
   return '';
 }
 const sameUrl = u => { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); };
-const recipe = id => { const r = row('recipes', id); const { had, planned } = mealHistory(); return { ...r, favorite: !!r.favorite, tags: J(r.tags), ingredients: J(r.ingredients), steps: J(r.steps), had: [...new Set(had.get(id) || [])].reverse(), planned: planned.get(id) || [] }; };
+const recipe = id => { const r = row('recipes', id); const { had, planned } = mealHistory(); return { ...r, favorite: !!r.favorite, tags: J(r.tags), ingredients: J(r.ingredients), steps: J(r.steps), nutrition: undefined, value: values().get(id) || null, had: [...new Set(had.get(id) || [])].reverse(), planned: planned.get(id) || [] }; };
 
 /* ---------- importing many at once, in the background ---------- */
 const job = { done: 0, total: 0, queue: [], working: 0 };
@@ -208,7 +232,7 @@ async function importOne({ id, title, tags, url }) {
   const image = r?.image_url ? await imageFrom({ image_url: r.image_url }) : '';
   if (id) { // another try at one that only had its link
     const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || !r?.found || old.ingredients !== '[]') return;
-    const o = recipeFields({ ingredients: r.ingredients }, old); if (old.steps === '[]') o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
+    const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {} }, old); if (old.steps === '[]') o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
     for (const k of ['servings', 'prep_min', 'cook_min', 'total_min']) if (!old[k] && r[k]) o[k] = int(r[k], 1, 9999); return update('recipes', id, o);
   }
   const name = title || r?.title || fromLink(url), o = recipeFields({ ...(r || {}), title: name, source_url: url, tags: tags || r?.tags || guessTags(name) }); insert('recipes', { id: uid(), created_at: Date.now(), ...o, image });
@@ -217,6 +241,14 @@ function enqueue(list) {
   if (job.done >= job.total) job.done = job.total = 0;
   job.queue.push(...list); job.total += list.length;
   while (job.working < 2 && job.queue.length) { job.working++; (async () => { while (job.queue.length) { try { await importOne(job.queue.shift()); } catch (e) { console.error(e); } job.done++; changed(); } job.working--; if (!job.working && starting) { starting = false; setSetting('starters_loaded', true); } })(); }
+}
+// Recipes imported before health ratings existed: ask each website once, slowly, for its nutrition facts.
+async function fillNutrition() {
+  if (process.env.STARTER_RECIPES === '0') return;
+  for (const { id, source_url } of all("SELECT id,source_url FROM recipes WHERE deleted=0 AND nutrition='' AND source_url<>'' AND ingredients<>'[]'")) {
+    let n = {}; try { n = (await importRecipe(source_url)).nutrition || {}; } catch { /* the estimate from ingredients still works */ }
+    run("UPDATE recipes SET nutrition=? WHERE id=? AND nutrition=''", S(n), id); changed(); await new Promise(r => setTimeout(r, 3000).unref());
+  }
 }
 let starting = false;
 // Safe to run again if the server restarts halfway: links already in the library, or deleted from it, are skipped.
@@ -244,12 +276,12 @@ function snackItem(typed) {
 function planEntry(b) {
   const meal = MEALS.includes(b.meal) ? b.meal : 'dinner', r = b.recipe_id ? row('recipes', b.recipe_id) : meal === 'snack' ? snackItem(need(text(b.title, 120), 'Type a snack.')) : null;
   const extra = meal !== 'snack' && (has(b, 'extra') ? b.extra : r && !isMeal(J(r.tags))) ? 1 : 0, chosen = extra && b.main_id && get('SELECT id FROM plan WHERE id=? AND date=? AND meal=? AND extra=0', String(b.main_id), String(b.date), meal)?.id;
-  return { id: uid(), date: day(b.date), meal, recipe_id: r?.id || null, title: (meal === 'snack' && !b.recipe_id && text(b.title, 120)) || r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), extra, main_id: extra ? chosen || mainOf(day(b.date), meal) : null, created_at: Date.now() };
+  return { id: uid(), date: day(b.date), meal, recipe_id: r?.id || null, title: titleCase((meal === 'snack' && !b.recipe_id && text(b.title, 120)) || r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.')), servings: int(b.servings, 1, 99, r?.servings || null), extra, main_id: extra ? chosen || mainOf(day(b.date), meal) : null, created_at: Date.now() };
 }
 // Sides can come back sooner than whole dinners do.
 function suggestions(date, meal, extra = {}, kind = 'main') {
   const { had, planned } = mealHistory();
-  return suggest({ recipes: all('SELECT id,title,favorite,meal,tags FROM recipes WHERE deleted=0').filter(r => fits[kind](J(r.tags))), had, planned, date, meal, today: today(), minGap: kind === 'extra' ? 2 : kind === 'snack' ? 6 : setting('min_gap', 7), ...extra });
+  return suggest({ recipes: all('SELECT id,title,favorite,meal,tags FROM recipes WHERE deleted=0').filter(r => fits[kind](J(r.tags))), had, planned, date, meal, value: kind === 'snack' ? new Map() : values(), costWeight: [0, .3, .8][setting('w_cost', 1)], healthWeight: [0, .3, .8][setting('w_health', 1)], today: today(), minGap: kind === 'extra' ? 2 : kind === 'snack' ? 6 : setting('min_gap', 7), ...extra });
 }
 function gather(entries) {
   const pantry = new Set(all('SELECT key FROM pantry').map(p => p.key)), map = new Map();
@@ -259,7 +291,7 @@ function gather(entries) {
     for (const raw of J(r.ingredients)) {
       if (/:\s*$/.test(raw)) continue; // "For the sauce:"
       const p = parseIngredient(raw), key = keyOf(p.name); if (!key || key === 'water') continue;
-      const l = map.get(key) || { key, name: p.name, amounts: [], recipes: [] };
+      const l = map.get(key) || { key, name: titleCase(p.name), amounts: [], recipes: [] };
       if (p.q != null) l.amounts = addAmounts(l.amounts, [{ q: p.q * scale, u: p.u }]);
       if (!l.recipes.includes(r.title)) l.recipes.push(r.title);
       map.set(key, l);
@@ -281,7 +313,7 @@ on('POST', '/setup', ({ b }) => {
   tx(() => {
     names.forEach((name, i) => insert('members', { id: uid(), name, color: i, position: i }));
     ensureAllItems();
-    for (const n of ['Salt', 'Black pepper', 'Olive oil', 'Vegetable oil']) insert('pantry', { key: keyOf(n), name: n });
+    for (const n of ['Salt', 'Black Pepper', 'Olive Oil', 'Vegetable Oil']) insert('pantry', { key: keyOf(n), name: n });
   });
   firstExamples(); loadStarters();
 });
@@ -301,20 +333,27 @@ on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
   if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
   if (has(b, 'default_store')) setSetting('default_store', b.default_store ? row('stores', b.default_store).id : null);
+  for (const k of ['w_cost', 'w_health']) if (has(b, k)) setSetting(k, int(b[k], 0, 2, 1));
   if (has(b, 'auto_list')) setSetting('auto_list', !!b.auto_list);
 });
-on('POST', '/stores', ({ b }) => { const id = uid(); insert('stores', { id, name: need(text(b.name, 40), 'Type a store name.'), position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); return { id }; });
-on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); if (id === allStore()) throw new Bad('All items is built in and keeps its name.'); update('stores', id, { name: need(text(b.name, 40), 'Type a store name.') }); });
+on('POST', '/stores', ({ b }) => { const id = uid(); insert('stores', { id, name: titleCase(need(text(b.name, 40), 'Type a store name.')), position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); return { id }; });
+on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); if (id === allStore()) throw new Bad('All Items is built in and keeps its name.'); update('stores', id, { name: titleCase(need(text(b.name, 40), 'Type a store name.')) }); });
 on('DELETE', '/stores/:id', ({ id }) => tx(() => {
-  row('stores', id); if (id === allStore()) throw new Bad('All items is built in and can’t be removed.');
+  row('stores', id); if (id === allStore()) throw new Bad('All Items is built in and can’t be removed.');
   run('UPDATE items SET store_id=? WHERE store_id=?', allStore(), id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
 }));
+on('POST', '/pantry', ({ b }) => tx(() => {
+  const name = titleCase(parseIngredient(need(text(b.name, 80), 'Type a staple.')).name), key = keyOf(name); run('INSERT OR IGNORE INTO pantry VALUES(?,?)', key, name);
+  // From the shopping list: you have it, so it comes off too.
+  if (b.item_id) run('DELETE FROM items WHERE id=?', String(b.item_id)); return { name };
+}));
+on('POST', '/pantry/remove', ({ b }) => { run('DELETE FROM pantry WHERE key=?', keyOf(text(b.name, 80))); });
 on('PUT', '/pantry', ({ b }) => tx(() => { run('DELETE FROM pantry'); for (const n of lines(b.names)) run('INSERT OR IGNORE INTO pantry VALUES(?,?)', keyOf(n), n.slice(0, 80)); }));
 
 on('POST', '/items', ({ b, actor }) => {
   const p = parseIngredient(need(text(b.text, 160), 'Type something to add.'));
   const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor });
-  listChanged(actor, p.name, 'added'); return { id };
+  listChanged(actor, upFirst(p.name), 'added'); return { id };
 });
 on('POST', '/items/bulk', ({ b, actor }) => {
   tx(() => {
@@ -331,7 +370,7 @@ on('PATCH', '/items/:id', ({ b, id, actor }) => {
   const i = row('items', id), o = {};
   if (has(b, 'checked') && !!b.checked !== !!i.checked_at) remember(i.key, i.name, b.checked ? 1 : -1);
   if (has(b, 'checked')) { o.checked_at = b.checked ? Date.now() : null; o.checked_by = b.checked ? actor || null : null; }
-  if (has(b, 'name')) { o.name = need(text(b.name, 120), 'Type a name.'); o.key = keyOf(o.name); }
+  if (has(b, 'name')) { o.name = titleCase(need(text(b.name, 120), 'Type a name.')); o.key = keyOf(o.name); }
   // Typing a new amount takes over from what the meals added up to.
   if (has(b, 'amount_text') && b.amount_text.trim() !== fmtAmounts(J(i.amounts))) { o.amounts = o.base = S(parseAmounts(b.amount_text)); if (b.amount_text.trim() && o.amounts === '[]') throw new Bad('Write the amount with a number first, like “2 lb”.'); o.manual = 1; o.base_sources = i.sources; run('DELETE FROM plan_items WHERE item_id=?', id); }
   if (has(b, 'section') && SECTIONS.includes(b.section)) o.section = b.section;
@@ -340,6 +379,12 @@ on('PATCH', '/items/:id', ({ b, id, actor }) => {
   if ((o.section && o.section !== i.section) || (o.store_id && o.store_id !== i.store_id)) learn(o.key || i.key, o.section !== i.section ? o.section ?? null : null, o.store_id !== i.store_id ? o.store_id ?? null : null);
 });
 on('DELETE', '/items/:id', ({ id, actor }) => { const i = row('items', id); run('DELETE FROM items WHERE id=?', id); if (!i.checked_at) listChanged(actor, i.name, 'removed'); });
+on('POST', '/prices', ({ b }) => {
+  const key = keyOf(need(text(b.name, 120), 'Type an item.')), amount = parseAmounts(b.amount || '1')[0], price = Number(String(b.price ?? '').replace(/[$,\s]/g, ''));
+  if (!String(b.price ?? '').trim()) return run("DELETE FROM prices WHERE key=? AND source='you'", key) && {};
+  if (!(price > 0 && price < 10000)) throw new Bad('Type the price as a number, like 3.49.'); if (!amount) throw new Bad('Write how much that price is for, like “1 lb”.');
+  run("INSERT OR REPLACE INTO prices(key,source,name,price,q,u,updated_at) VALUES(?,'you',?,?,?,?,?)", key, titleCase(text(b.name, 120)), price, amount.q, amount.u, Date.now());
+});
 on('POST', '/items/forget', ({ b }) => { run("UPDATE item_memory SET name='', times=0, store_id=NULL, section=NULL WHERE key=?", String(b.key)); });
 on('POST', '/items/clear', ({ b }) => { b.store_id && b.store_id !== allStore() ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
 
@@ -384,7 +429,7 @@ on('POST', '/recipes/import', async ({ b }) => {
   return { recipe: await importRecipe(url.href) };
 });
 on('POST', '/snacks', ({ b }) => tx(() => {
-  const name = need(text(b.name, 120), 'Type a snack.'), r = b.id ? row('recipes', b.id) : snackItem(name), title = b.id ? name : r.title;
+  const name = titleCase(need(text(b.name, 120), 'Type a snack.')), r = b.id ? row('recipes', b.id) : snackItem(name), title = b.id ? name : r.title;
   if (b.id) { update('recipes', r.id, { title }); run('UPDATE plan SET title=? WHERE recipe_id=? AND date>=?', title, r.id, today()); }
   if (b.store_id) { learn(keyOf(title), null, row('stores', b.store_id).id); } return { id: r.id };
 }));
@@ -504,7 +549,7 @@ export function tick(now = new Date()) {
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
 }
 const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };
-firstExamples(); setTimeout(loadStarters, 3000).unref();
+firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);
 server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
 setInterval(safeTick, 60000).unref();
