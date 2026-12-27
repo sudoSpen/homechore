@@ -115,3 +115,8 @@ test('times and ingredients in a step', async () => {
   eq([secs('Simmer for 8 to 10 minutes'), secs('Bake 1 hour 30 minutes, then rest 10 min.'), secs('Cook 1 1/2 hours'), secs('Chill half an hour'), secs('Roast at 400 degrees'), secs('Boil 3½ minutes'), secs('Cook 5 minutes per side, 5 minutes more')], [[480], [5400, 600], [5400], [1800], [], [210], [300]]);
   eq(usedIn('Brown the beef with the onion.', ['1 lb ground beef', '2 onions, diced', '1 cup rice', 'For the sauce:']), ['1 lb ground beef', '2 onions, diced']); eq([clockText(5400), clockText(75), clockText(-3)], ['1:30:00', '1:15', '0:00']);
 });
+test('optional ingredients', async () => {
+  for (const l of ['1/2 cup walnuts (optional)', 'cilantro, optional', 'Optional: sour cream', 'sour cream (optional, for serving)', 'cheese - optional', '1 avocado, diced, optional']) assert.equal(P(l).optional, true, l);
+  for (const l of ['1 cup walnuts', '2 eggs', '1 lb ground beef (lean)']) assert.equal(P(l).optional, undefined, l);
+  eq(['1/2 cup walnuts (optional)', 'cilantro, optional', 'Optional: sour cream', 'cheese - optional', '1 cup optional raisins'].map(l => P(l).name), ['walnuts', 'cilantro', 'sour cream', 'cheese', 'optional raisins']);
+});

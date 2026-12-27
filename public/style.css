@@ -271,3 +271,4 @@ dialog.cooking[open]{inset:0;width:100%;max-width:none;height:100%;max-height:no
 @media (min-width:900px){body>#timers{left:auto;right:26px;bottom:26px;width:380px}}
 body:has(>#timers:not([hidden])) #view::after{content:'';display:block;height:calc(var(--timers,1) * 74px)}body:has(>#timers:not([hidden]))>#toast{bottom:calc(var(--tab) + var(--bot) + 16px + var(--timers,1) * 74px)}
 .cooking>#toast{top:calc(env(safe-area-inset-top) + 70px);bottom:auto}
+.inked.opt{--ink-stamp:#0b6e74;font-size:12px;padding:3px 6px;vertical-align:1px}[data-theme=dark] .inked.opt{--ink-stamp:#7fd8dd}

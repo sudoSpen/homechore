@@ -48,6 +48,8 @@ if (!db.prepare('PRAGMA table_info(plan)').all().some(x => x.name === 'main_id')
 // An item's amount is what people typed (base) plus what meals need (plan_items).
 db.exec(`CREATE TABLE IF NOT EXISTS plan_items(plan_id TEXT NOT NULL REFERENCES plan(id) ON DELETE CASCADE, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, title TEXT NOT NULL, amounts TEXT NOT NULL, PRIMARY KEY(plan_id, item_id)); CREATE INDEX IF NOT EXISTS plan_items_item ON plan_items(item_id)`);
 addColumn('items', 'manual', 'INTEGER NOT NULL DEFAULT 1');
+// An item is optional only while everything asking for it says so. base_optional is for what was added by hand.
+addColumn('items', 'optional', 'INTEGER NOT NULL DEFAULT 0'); addColumn('items', 'base_optional', 'INTEGER NOT NULL DEFAULT 0'); addColumn('plan_items', 'optional', 'INTEGER NOT NULL DEFAULT 0');
 if (!db.prepare('PRAGMA table_info(items)').all().some(x => x.name === 'base')) {
   addColumn('items', 'base', "TEXT NOT NULL DEFAULT '[]'"); addColumn('items', 'base_sources', "TEXT NOT NULL DEFAULT '[]'");
   db.exec('UPDATE items SET base=amounts, base_sources=sources');

@@ -35,7 +35,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
-const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)), ...pricesFor(i) });
+const item = i => ({ ...i, optional: !!i.optional, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)), ...pricesFor(i) });
 const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 1), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
@@ -131,19 +131,19 @@ function recount(id) {
   const i = get('SELECT * FROM items WHERE id=?', id); if (!i || i.checked_at) return; // already bought: leave it be
   const parts = all('SELECT * FROM plan_items WHERE item_id=? ORDER BY rowid', id);
   if (!i.manual && !parts.length) return run('DELETE FROM items WHERE id=?', id);
-  update('items', id, { amounts: S(parts.reduce((t, p) => addAmounts(t, J(p.amounts)), J(i.base))), sources: S([...new Set([...J(i.base_sources), ...parts.map(p => p.title)])]) });
+  update('items', id, { amounts: S(parts.reduce((t, p) => addAmounts(t, J(p.amounts)), J(i.base))), sources: S([...new Set([...J(i.base_sources), ...parts.map(p => p.title)])]), optional: (!i.manual || i.base_optional) && parts.every(p => p.optional) ? 1 : 0 });
 }
-function addItem({ id, name, amounts = [], section, store_id, sources = [], actor, plan }) {
+function addItem({ id, name, amounts = [], section, store_id, sources = [], actor, plan, optional = false }) {
   if (id && get('SELECT id FROM items WHERE id=?', id)) return id; // a retry from a phone that lost signal
   const key = keyOf(name), g = guess(key, name), chosen = store_id && store_id !== allStore() ? row('stores', store_id).id : null, store = chosen || g.store_id;
   // One line per item. A specific store wins over "any store".
   const open = chosen ? get('SELECT * FROM items WHERE key=? AND checked_at IS NULL AND store_id IN (?,?) ORDER BY store_id=? DESC', key, chosen, allStore(), chosen) : get('SELECT * FROM items WHERE key=? AND checked_at IS NULL ORDER BY store_id=? DESC', key, store);
   if (open) { id = open.id; if (open.store_id !== store && open.store_id === allStore()) update('items', id, { store_id: store }); }
-  else { id ||= uid(); insert('items', { id, name, key, section: SECTIONS.includes(section) ? section : g.section, store_id: store, added_by: actor || null, added_at: Date.now(), manual: plan ? 0 : 1 }); }
+  else { id ||= uid(); insert('items', { id, name, key, section: SECTIONS.includes(section) ? section : g.section, store_id: store, added_by: actor || null, added_at: Date.now(), manual: plan ? 0 : 1, base_optional: !plan && optional ? 1 : 0 }); }
   if (plan) {
-    const had = get('SELECT amounts FROM plan_items WHERE plan_id=? AND item_id=?', plan.id, id);
-    run('INSERT OR REPLACE INTO plan_items(plan_id,item_id,title,amounts) VALUES(?,?,?,?)', plan.id, id, plan.title, S(addAmounts(had ? J(had.amounts) : [], amounts)));
-  } else { const i = get('SELECT base,base_sources FROM items WHERE id=?', id); update('items', id, { manual: 1, base: S(addAmounts(J(i.base), amounts)), base_sources: S([...new Set([...J(i.base_sources), ...sources])]) }); }
+    const had = get('SELECT amounts, optional FROM plan_items WHERE plan_id=? AND item_id=?', plan.id, id);
+    run('INSERT OR REPLACE INTO plan_items(plan_id,item_id,title,amounts,optional) VALUES(?,?,?,?,?)', plan.id, id, plan.title, S(addAmounts(had ? J(had.amounts) : [], amounts)), optional && (!had || had.optional) ? 1 : 0);
+  } else { const i = get('SELECT base,base_sources,manual,base_optional FROM items WHERE id=?', id); update('items', id, { manual: 1, base_optional: optional && (!i.manual || i.base_optional) ? 1 : 0, base: S(addAmounts(J(i.base), amounts)), base_sources: S([...new Set([...J(i.base_sources), ...sources])]) }); }
   recount(id); if (!plan) remember(key, name);
   if (chosen && chosen !== g.store_id) learn(key, null, chosen);
   return id;
@@ -161,7 +161,7 @@ function listMeal(p, actor) {
     const i = parseIngredient(p.title); addItem({ name: upFirst(i.name), amounts: i.q == null ? [] : [{ q: i.q, u: i.u }], actor, plan: { ...p, title: 'Snacks' } });
     listChanged(actor, i.name, 'added'); update('plan', p.id, { listed_at: Date.now() }); return 1;
   }
-  for (const l of need) { addItem({ name: upFirst(l.name), amounts: l.amounts, section: l.section, actor, plan: p }); listChanged(actor, l.name, 'added'); }
+  for (const l of need) { addItem({ name: upFirst(l.name), amounts: l.amounts, section: l.section, actor, plan: p, optional: l.optional }); listChanged(actor, l.name, 'added'); }
   update('plan', p.id, { listed_at: Date.now() }); return need.length;
 }
 function removeMeal(id) {
@@ -355,10 +355,11 @@ function gather(entries) {
   for (const e of entries) {
     const r = get('SELECT * FROM recipes WHERE id=?', e.recipe_id); if (!r) continue;
     const scale = e.servings && r.servings ? e.servings / r.servings : 1;
+    let extras = false;
     for (const raw of J(r.ingredients)) {
-      if (/:\s*$/.test(raw)) continue; // "For the sauce:"
+      if (/:\s*$/.test(raw)) { extras = /\boptional\b/i.test(raw); continue; } // "For the sauce:", or "Optional toppings:" which covers the lines under it
       const p = parseIngredient(raw), key = keyOf(p.name); if (!key || key === 'water') continue;
-      const l = map.get(key) || { key, name: titleCase(p.name), amounts: [], recipes: [] };
+      const l = map.get(key) || { key, name: titleCase(p.name), amounts: [], recipes: [], optional: true }; if (!p.optional && !extras) l.optional = false;
       if (p.q != null) l.amounts = addAmounts(l.amounts, [{ q: p.q * scale, u: p.u }]);
       if (!l.recipes.includes(r.title)) l.recipes.push(r.title);
       map.set(key, l);
@@ -430,7 +431,7 @@ on('PUT', '/pantry', ({ b }) => tx(() => { run('DELETE FROM pantry'); for (const
 
 on('POST', '/items', ({ b, actor }) => {
   const p = parseIngredient(need(text(b.text, 160), 'Type something to add.'));
-  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor });
+  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor, optional: !!p.optional });
   listChanged(actor, upFirst(p.name), 'added'); return { id };
 });
 on('POST', '/items/bulk', ({ b, actor }) => {
@@ -438,7 +439,7 @@ on('POST', '/items/bulk', ({ b, actor }) => {
     for (const l of (b.lines || []).slice(0, 500)) {
       const name = text(l.name, 120); if (!name) continue;
       const amounts = (Array.isArray(l.amounts) ? l.amounts : []).filter(a => Number.isFinite(a?.q)).map(a => ({ q: a.q, u: text(a.u, 20) }));
-      addItem({ name: upFirst(name), amounts, section: l.section, store_id: l.store_id, sources: lines(l.recipes), actor });
+      addItem({ name: upFirst(name), amounts, section: l.section, store_id: l.store_id, sources: lines(l.recipes), actor, optional: !!l.optional });
     }
     for (const id of b.plan_ids || []) run('UPDATE plan SET listed_at=? WHERE id=?', Date.now(), String(id));
   });
@@ -453,6 +454,7 @@ on('PATCH', '/items/:id', ({ b, id, actor }) => {
   if (has(b, 'amount_text') && b.amount_text.trim() !== fmtAmounts(J(i.amounts))) { o.amounts = o.base = S(parseAmounts(b.amount_text)); if (b.amount_text.trim() && o.amounts === '[]') throw new Bad('Write the amount with a number first, like “2 lb”.'); o.manual = 1; o.base_sources = i.sources; run('DELETE FROM plan_items WHERE item_id=?', id); }
   if (has(b, 'section') && SECTIONS.includes(b.section)) o.section = b.section;
   if (has(b, 'store_id')) o.store_id = row('stores', b.store_id).id;
+  if (has(b, 'optional') && !!b.optional !== !!i.optional) { o.optional = o.base_optional = b.optional ? 1 : 0; run('UPDATE plan_items SET optional=? WHERE item_id=?', o.optional, id); }
   update('items', id, o);
   if ((o.section && o.section !== i.section) || (o.store_id && o.store_id !== i.store_id)) learn(o.key || i.key, o.section !== i.section ? o.section ?? null : null, o.store_id !== i.store_id ? o.store_id ?? null : null);
 });
@@ -699,6 +701,11 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+// Meals planned before optional ingredients were marked: work it out from their recipes, once.
+if (setting('optional_marked') !== 1) tx(() => {
+  for (const p of all('SELECT * FROM plan WHERE id IN (SELECT plan_id FROM plan_items) AND recipe_id IS NOT NULL')) for (const l of gather([p])) if (l.optional) for (const x of all('SELECT i.id FROM items i JOIN plan_items x ON x.item_id=i.id WHERE x.plan_id=? AND i.key=?', p.id, l.key)) { run('UPDATE plan_items SET optional=1 WHERE plan_id=? AND item_id=?', p.id, x.id); recount(x.id); }
+  setSetting('optional_marked', 1);
+});
 // Hot dogs were once saved as "Dogs", because "hot" was read as a description.
 if (setting('hot_dogs') !== 1) tx(() => {
   for (const [bad, key] of [['dog', 'hot dog'], ['dog bun', 'hot dog bun']]) {

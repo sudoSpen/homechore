@@ -230,3 +230,10 @@ test('the week runs Monday to Sunday unless changed', async () => {
   assert.equal((await st()).settings.week_start, 1); const t = (await st()).today, { weekday } = await import('../src/dates.js'), back = (weekday(t) + 6) % 7, id = (await api('POST', '/chores', { title: 'Week edge', points: 7, repeat_type: 'asneeded' })).id, week = async () => (await api('GET', '/scores')).week[me]?.points || 0;
   const w0 = await week(); await api('POST', `/chores/${id}/complete`, { member_id: me, done_on: addDays(t, -back) }); assert.equal(await week() - w0, 7, 'Monday counts'); await api('POST', `/chores/${id}/complete`, { member_id: me, done_on: addDays(t, -back - 1) }); assert.equal(await week() - w0, 7, 'the Sunday before does not');
 });
+test('optional things are listed with a mark, until something needs them', async () => {
+  const d = addDays((await st()).today, 3), it = async n => (await st()).items.find(i => low(i.name) === n && !i.checked_at), r = async (title, ingredients) => (await api('POST', '/recipes', { title, ingredients })).id; await api('PATCH', '/settings', { auto_list: true });
+  const a = await r('Opt One', '1 cup zucchini noodles\n2 tbsp pumpkin seeds (optional)\nOptional toppings:\n1 radicchio'), b = await r('Opt Two', '3 tbsp pumpkin seeds'); await api('POST', '/plan', { date: d, meal: 'dinner', recipe_id: a });
+  assert.deepEqual([(await it('zucchini noodles')).optional, (await it('pumpkin seeds')).optional, (await it('radicchio')).optional], [false, true, true]);
+  const p2 = (await api('POST', '/plan', { date: addDays(d, 1), meal: 'dinner', recipe_id: b })).id; assert.equal((await it('pumpkin seeds')).optional, false, 'another meal needs it'); await api('DELETE', '/plan/' + p2, {}); assert.equal((await it('pumpkin seeds')).optional, true, 'optional again');
+  await api('POST', '/items', { text: 'radicchio' }); assert.equal((await it('radicchio')).optional, false, 'added by hand means wanted'); await api('PATCH', '/items/' + (await it('radicchio')).id, { optional: true }); assert.equal((await it('radicchio')).optional, true);
+});

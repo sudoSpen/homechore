@@ -6,6 +6,16 @@ from PIL import Image, ImageDraw
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'; os.makedirs(OUT, exist_ok=True)
 data = tempfile.mkdtemp(); PORT = '8099'; U = 'http://localhost:' + PORT; errs = []
 import json as _j, threading, http.server
+from playwright.sync_api import Locator, Error as PwError
+# The page redraws when live updates arrive, which can swap out a row just as the test scrolls to it. Look it up again.
+_scroll = Locator.scroll_into_view_if_needed
+def scroll(self, **k):
+    for go in range(5):
+        try: return _scroll(self, **k)
+        except PwError as e:
+            if 'not attached' not in str(e) or go == 4: raise
+            time.sleep(.1)
+Locator.scroll_into_view_if_needed = scroll
 from urllib.parse import urlparse, parse_qs
 class Kroger(http.server.BaseHTTPRequestHandler):
     shelf = [('1', 'Kroger® 2% Reduced Fat Milk', '1 gal', 3.29, 2.49, 'Dairy'), ('2', 'Kroger® Whole Milk', '1 gal', 3.49, 0, 'Dairy'), ('3', 'Fresh Boneless Skinless Chicken Breasts', '1 lb', 3.99, 2.79, 'Meat & Seafood'), ('4', 'Fresh Red Bell Peppers', '1 each', 1.25, 0, 'Produce'), ('5', 'Mission® Flour Tortillas', '10 ct', 3.79, 0, 'Bakery')]
@@ -124,6 +134,8 @@ try:
         z.evaluate("() => { const t = JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => /timers/.test(k)))); t[0].until = Date.now() + 900; localStorage.setItem(Object.keys(localStorage).find(k => /timers/.test(k)), JSON.stringify(t)); }"); z.reload(); z.wait_for_selector('.timer.rang:has-text("Done!")'); shot(z, '78-rang'); z.click('[data-act=timer-x]'); assert z.locator('.timer').count() == 0
         z.locator('.li', has_text='Weeknight Chili').click(); z.click('[data-act=cook]'); z.click('.cooknav .main'); z.wait_for_selector('text=Step 3 of 3'); z.click('text=All done'); z.wait_for_selector('#toast button:has-text("We had this")')
         json.dump({'ok': False, 'message': 'The backup drive isn’t connected.', 'saved_at': int(time.time() * 1000) - 5 * 864 * 10**5}, open(f'{data}/backup-drive.json', 'w')); z.evaluate("location.hash='today'"); z.reload(); z.wait_for_selector('.prompt:has-text("backup drive")'); shot(z, '79-stale'); json.dump({'ok': True, 'message': 'x', 'saved_at': int(time.time() * 1000)}, open(f'{data}/backup-drive.json', 'w')); z.reload(); z.click('[data-act=settings]'); z.locator('text=Also copied to the backup drive').scroll_into_view_if_needed(); shot(z, '80-backup'); z.click('[data-act=close]')
+        z.evaluate("location.hash='recipes'"); z.locator('.li', has_text='Weeknight Chili').click(); z.click('[data-act=edit-recipe]'); z.click('[data-act=add-ing]'); z.keyboard.type('1 cup'); z.keyboard.press('Enter'); z.keyboard.type('sour cream'); lr = z.locator('.ing').last; lr.locator('text=Optional').click(); assert lr.locator('.what').input_value() == 'sour cream (optional)'; lr.locator('text=Optional').click(); assert lr.locator('.what').input_value() == 'sour cream'; lr.locator('text=Optional').click(); shot(z, '83-form'); z.click('#recipe-form button.main'); z.wait_for_selector('#ing .opt'); assert z.locator('#ing li').last.inner_text().split() == ['1', 'cup', 'sour', 'cream', 'Optional']; z.locator('#ing').scroll_into_view_if_needed(); z.wait_for_timeout(300); shot(z, '84-recipe'); z.click('[data-act=close]')
+        api('POST', '/plan', {'date': tk, 'meal': 'lunch', 'recipe_id': rid, 'extra': True}); tab(z, 'shopping'); so = z.locator('.li', has_text='Sour Cream'); so.locator('.opt').wait_for(); so.scroll_into_view_if_needed(); z.wait_for_timeout(300); shot(z, '85-list')
         for who5 in ('Casey', 'Drew', 'Max', 'Noor'): api('POST', '/members', {'name': who5})
         u = page(390, 844); u.goto(U); u.click('[data-act=new-me]'); u.fill('[name=name]', 'Toby'); shot(u, '48-new'); u.click('#ren-form .main'); u.wait_for_selector('.home'); shot(u, '49-seven'); tab(u, 'chores'); u.click('.whose:has-text("Everyone")'); u.locator('.li.card', has_text='Mopping').locator('.grow').click(); u.wait_for_selector('.doers'); assert u.locator('.doer').count() == 7; shot(u, '50-who7')
         s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.li.card', has_text='Anyone').locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0

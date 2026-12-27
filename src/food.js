@@ -23,7 +23,10 @@ const toNum = s => s.trim().split(/\s+(?=\d+\s*\/)/).reduce((t, p) => { const [a
 const PREP = 'finely|coarsely|roughly|thinly|thickly|freshly|lightly|well|chopped|diced|minced(?! beef| meat)|sliced|grated|shredded(?! wheat)|peeled|crushed(?! red pepper| chil| ice)|cubed(?! steak)|melted|softened|beaten|divided|drained|rinsed|packed|heaping|scant|halved|quartered|trimmed|cooked|uncooked|toasted|sifted|juiced|zested|cored|seeded|deveined|pitted|torn|mashed|warm|cold(?! brew| cut| smoked)|hot(?= (?:\\w+ ){0,2}(?:water|milk|cream|coffee|espresso|tea|broth|stock|oil|butter|rice|pasta|noodles|spaghetti|mashed potatoes)\\b| cooked| steamed)|chilled|room temperature|large|medium|small(?! curd)|extra-large|extra large|jumbo(?! shells)|fresh|ripe|boneless|skinless|bone-in|skin-on';
 const LEAD_PREP = new RegExp('^(?:(?:' + PREP + ')\\b[\\s,]*(?:and\\s+)?)+', 'i');
 
+// "walnuts (optional)", "cilantro, optional", "Optional: sour cream"
+export const isOptional = line => /\([^)]*\boptional\b[^)]*\)|[,;–—-]\s*optional\b|\boptional\s*[.*]*$|^\W*optional\b/i.test(String(line || ''));
 export function parseIngredient(raw) {
+  const optional = isOptional(raw); raw = String(raw || '').replace(/^(\W*)optional\b[\s:,–—-]*(?=\S)/i, '$1');
   let s = String(raw || '').replace(/[\u00a0\s]+/g, ' ').replace(/⁄/g, '/').trim();
   s = s.replace(/(\d)?\s*([½⅓⅔¼¾⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚])/g, (_, d, f) => {
     const v = (d ? +d : 0) + FR[f]; return String(Math.round(v * 1000) / 1000) + ' ';
@@ -44,10 +47,10 @@ export function parseIngredient(raw) {
   if (q === null) s = s.replace(/^(?:a few|a little|a couple(?: of)?|some)\s+(?=\S)/i, '');
   let name = s.replace(/\([^)]*\)/g, ' ').replace(/\s*[,;–—]\s.*$/, '').replace(/,.*$/, '')
     .replace(/\s+(?:to taste|for (?:serving|garnish|frying|greasing|dusting|the pan).*|as needed|plus more.*|or more.*|optional)\s*$/i, '')
-    .replace(/^\+\s*/, '').replace(/\s+/g, ' ').trim();
+    .replace(/^\+\s*/, '').replace(/\s+[-–—]\s*$/, '').replace(/\s+/g, ' ').trim();
   if (!['can', 'jar'].includes(u)) name = name.replace(LEAD_PREP, '') || name; // "diced tomatoes" in a can is its own product
   name = name.replace(/\s+(?:chopped|diced|minced|sliced|grated|shredded|melted|softened)$/i, '').trim() || String(raw).trim();
-  return { q, u, name: name.slice(0, 120) };
+  return { q, u, name: name.slice(0, 120), ...(optional ? { optional } : {}) };
 }
 
 export function keyOf(name) {
