@@ -6,6 +6,8 @@ A home organization app for two (or more): chores with turns, points and a prope
 
     ./install.sh
 
+If the newest version is already running, it says so and stops. `./install.sh --force` rebuilds anyway.
+
 It builds the container, keeps your data, and serves the app on `127.0.0.1:8090`. Tailscale Serve carries it to your devices over HTTPS.
 
 ## Security
