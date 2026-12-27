@@ -42,12 +42,14 @@ try:
         assert api('GET', '/scores')['week'][B]['points'] == 3  # Riley got credit for Riley's chore
         g.locator('.li.card', has_text='Hang the picture').locator('.grow').click(); g.click(f'[data-act=done-by][data-who="{B}"]'); g.wait_for_selector('#toast >> text=done by Riley')
         g.click('[data-act=ctab][data-id=history]'); g.click('[data-act=entry] >> nth=0'); g.wait_for_selector('#entry-form'); g.click('[data-act=unlog]'); g.wait_for_selector('.gone'); shot(g, '09-history'); g.click('[data-act=ctab][data-id=scores]'); g.wait_for_selector('.score'); shot(g, '10-scores')
-        api('POST', '/items', {'text': '2 lb chicken'}, A); api('POST', '/items', {'text': 'milk'}, A)
+        c = api('POST', '/stores', {'name': 'Costco'}, A)['id']; api('POST', '/items', {'text': '2 lb chicken'}, A); api('POST', '/items', {'text': 'milk', 'store_id': c}, A)
         for i, t in enumerate(('meals', 'recipes', 'shopping')): tab(g, t); shot(g, f'1{i + 1}-{t}')
         # sides: never suggested as dinner, easy to add to one
         g.evaluate("location.hash='recipes'"); g.click('[data-act=new-recipe]'); g.click('[data-act=blank-recipe]'); g.fill('[name=title]', 'Caesar salad'); g.locator('.picks label', has_text='Full meal').click(); g.locator('.picks label', has_text='Side').click(); g.locator('.picks label', has_text='Salad').click(); shot(g, '16-tags'); g.click('#recipe-form button.main'); g.wait_for_selector('.tag:has-text("Side, Salad")'); shot(g, '17-recipes')
         tab(g, 'meals'); g.locator('.addmeal[data-meal=dinner]').first.click() if g.locator('.addmeal[data-meal=dinner]').count() else (g.click('[data-act=week][data-id="1"]'), g.locator('.addmeal[data-meal=dinner]').first.click()); g.wait_for_selector('text=Suggested'); assert 'Caesar' not in g.inner_text('#picks'); g.locator('#picks .li', has_text='Baked ziti').click()
         g.click('#toast button:has-text("Add a side")'); g.wait_for_selector('#picks .li:has-text("Caesar salad")'); assert 'ziti' not in g.inner_text('#picks'); shot(g, '18-side'); g.locator('#picks .li', has_text='Caesar salad').click(); g.wait_for_selector('.meal.extra:has-text("Caesar salad")'); shot(g, '19-meal')
+        tab(g, 'shopping'); g.wait_for_selector('text=For Baked ziti'); assert 'All items' in g.locator('.chip').first.inner_text(); assert g.locator('.li', has_text='Milk').locator('.tag').inner_text() == 'Costco'; shot(g, '19-shopping')
+        g.locator('.chip', has_text='Costco').click(); assert g.locator('#view .li').count() == 1; g.locator('.chip', has_text='All items').click()
         api('POST', '/plan', {'date': T, 'meal': 'dinner', 'title': 'Garlic bread', 'extra': True}, A); tab(g, 'today'); g.wait_for_selector('.with:has-text("Garlic bread")'); shot(g, '19-today')
         tab(g, 'today'); g.click('[data-act=settings]'); g.wait_for_selector('text=House photo'); shot(g, '14-settings'); g.click(f'[data-act=ren][data-kind=members][data-id="{B}"]'); g.wait_for_selector('.portrait'); shot(g, '15-person')
         d = page(1280, 860); d.goto(U); shot(d, '20-who'); d.click('.big:has-text("Riley")'); d.wait_for_selector('.home')

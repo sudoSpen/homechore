@@ -22,6 +22,14 @@ addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('plan', 'extra', 'INTEGER NOT NULL DEFAULT 0');
+// What each planned meal put on the shopping list, so removing the meal can take it back off.
+// An item's amount is what people typed (base) plus what meals need (plan_items).
+db.exec(`CREATE TABLE IF NOT EXISTS plan_items(plan_id TEXT NOT NULL REFERENCES plan(id) ON DELETE CASCADE, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, title TEXT NOT NULL, amounts TEXT NOT NULL, PRIMARY KEY(plan_id, item_id)); CREATE INDEX IF NOT EXISTS plan_items_item ON plan_items(item_id)`);
+addColumn('items', 'manual', 'INTEGER NOT NULL DEFAULT 1');
+if (!db.prepare('PRAGMA table_info(items)').all().some(x => x.name === 'base')) {
+  addColumn('items', 'base', "TEXT NOT NULL DEFAULT '[]'"); addColumn('items', 'base_sources', "TEXT NOT NULL DEFAULT '[]'");
+  db.exec('UPDATE items SET base=amounts, base_sources=sources');
+}
 if (!db.prepare('PRAGMA table_info(recipes)').all().some(x => x.name === 'tags')) {
   addColumn('recipes', 'tags', "TEXT NOT NULL DEFAULT '[]'");
   const set = db.prepare('UPDATE recipes SET tags=? WHERE id=?');
@@ -37,6 +45,14 @@ export const insert = (t, o) => run(`INSERT INTO ${t}(${Object.keys(o)}) VALUES(
 export const update = (t, id, o) => Object.keys(o).length && run(`UPDATE ${t} SET ${Object.keys(o).map(k => k + '=?')} WHERE id=?`, ...Object.values(o), id);
 export const setting = (k, d) => { const r = get('SELECT value FROM settings WHERE key=?', k); return r ? JSON.parse(r.value) : d; };
 export const setSetting = (k, v) => run('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, JSON.stringify(v));
+// "All items" is a list that shows every store's items; things with no particular store live in it.
+export function ensureAllItems() {
+  if (!get('SELECT id FROM members') || get('SELECT id FROM stores WHERE id=?', setting('all_store', ''))) return;
+  const old = get("SELECT id FROM stores WHERE name='Grocery store' ORDER BY position LIMIT 1"), id = old?.id || crypto.randomUUID();
+  if (old) run("UPDATE stores SET name='All items', position=-1 WHERE id=?", id); else insert('stores', { id, name: 'All items', position: -1 });
+  setSetting('all_store', id); if (setting('default_store') === id) setSetting('default_store', null);
+}
+ensureAllItems();
 export function backup(day) {
   const dir = path.join(DATA, 'backups'), f = path.join(dir, `homechore-${day}.db`);
   fs.rmSync(f, { force: true }); db.prepare('VACUUM INTO ?').run(f);

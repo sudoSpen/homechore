@@ -1,5 +1,5 @@
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib'; import { randomUUID as uid, createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url';
-import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backup } from './db.js';
+import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backup, ensureAllItems } from './db.js';
 import { isDate, addDays, diffDays, today, clock, weekday } from './dates.js';
 import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
@@ -28,7 +28,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', '') });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
 function mealHistory(t = today()) {
@@ -49,7 +49,7 @@ function state() {
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
     recipes: all('SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE').map(r => ({ ...r, tags: J(r.tags), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
-    plan: all('SELECT * FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra }))
+    plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
   };
 }
 function scores() {
@@ -59,22 +59,46 @@ function scores() {
 }
 
 /* ---------- shopping ---------- */
-const defaultStore = () => { const s = setting('default_store'); return (s && get('SELECT id FROM stores WHERE id=?', s)?.id) || get('SELECT id FROM stores ORDER BY position').id; };
+const allStore = () => setting('all_store');
+const defaultStore = () => { const d = setting('default_store'); return (d && get('SELECT id FROM stores WHERE id=?', d)?.id) || allStore(); };
 function guess(key, name) {
   const m = get('SELECT * FROM item_memory WHERE key=?', key);
   return { section: m?.section || sectionFor(name), store_id: (m?.store_id && get('SELECT id FROM stores WHERE id=?', m.store_id)?.id) || defaultStore() };
 }
 const learn = (key, section, store) => run('INSERT INTO item_memory VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET section=COALESCE(excluded.section,section), store_id=COALESCE(excluded.store_id,store_id)', key, section, store);
-function addItem({ id, name, amounts = [], section, store_id, sources = [], actor }) {
+// Work out an item's amount again from what was typed plus what planned meals need.
+function recount(id) {
+  const i = get('SELECT * FROM items WHERE id=?', id); if (!i || i.checked_at) return; // already bought: leave it be
+  const parts = all('SELECT * FROM plan_items WHERE item_id=? ORDER BY rowid', id);
+  if (!i.manual && !parts.length) return run('DELETE FROM items WHERE id=?', id);
+  update('items', id, { amounts: S(parts.reduce((t, p) => addAmounts(t, J(p.amounts)), J(i.base))), sources: S([...new Set([...J(i.base_sources), ...parts.map(p => p.title)])]) });
+}
+function addItem({ id, name, amounts = [], section, store_id, sources = [], actor, plan }) {
   if (id && get('SELECT id FROM items WHERE id=?', id)) return id; // a retry from a phone that lost signal
-  const key = keyOf(name), g = guess(key, name);
-  const store = store_id ? row('stores', store_id).id : g.store_id;
-  const open = get('SELECT * FROM items WHERE key=? AND store_id=? AND checked_at IS NULL', key, store);
-  if (open) { update('items', open.id, { amounts: S(addAmounts(J(open.amounts), amounts)), sources: S([...new Set([...J(open.sources), ...sources])]) }); return open.id; }
-  id ||= uid();
-  insert('items', { id, name, key, amounts: S(addAmounts([], amounts)), section: SECTIONS.includes(section) ? section : g.section, store_id: store, sources: S(sources), added_by: actor || null, added_at: Date.now() });
-  if (store_id && store_id !== g.store_id) learn(key, null, store);
+  const key = keyOf(name), g = guess(key, name), chosen = store_id && store_id !== allStore() ? row('stores', store_id).id : null, store = chosen || g.store_id;
+  // One line per item. A specific store wins over "any store".
+  const open = chosen ? get('SELECT * FROM items WHERE key=? AND checked_at IS NULL AND store_id IN (?,?) ORDER BY store_id=? DESC', key, chosen, allStore(), chosen) : get('SELECT * FROM items WHERE key=? AND checked_at IS NULL ORDER BY store_id=? DESC', key, store);
+  if (open) { id = open.id; if (open.store_id !== store && open.store_id === allStore()) update('items', id, { store_id: store }); }
+  else { id ||= uid(); insert('items', { id, name, key, section: SECTIONS.includes(section) ? section : g.section, store_id: store, added_by: actor || null, added_at: Date.now(), manual: plan ? 0 : 1 }); }
+  if (plan) {
+    const had = get('SELECT amounts FROM plan_items WHERE plan_id=? AND item_id=?', plan.id, id);
+    run('INSERT OR REPLACE INTO plan_items(plan_id,item_id,title,amounts) VALUES(?,?,?,?)', plan.id, id, plan.title, S(addAmounts(had ? J(had.amounts) : [], amounts)));
+  } else { const i = get('SELECT base,base_sources FROM items WHERE id=?', id); update('items', id, { manual: 1, base: S(addAmounts(J(i.base), amounts)), base_sources: S([...new Set([...J(i.base_sources), ...sources])]) }); }
+  recount(id);
+  if (chosen && chosen !== g.store_id) learn(key, null, chosen);
   return id;
+}
+const upFirst = t => t[0].toUpperCase() + t.slice(1);
+// Planning a meal shops for it, except for pantry staples.
+function listMeal(p, actor) {
+  if (!p.recipe_id || p.date < today() || !setting('auto_list', true)) return 0;
+  const need = gather([p]).filter(l => !l.pantry);
+  for (const l of need) { addItem({ name: upFirst(l.name), amounts: l.amounts, section: l.section, actor, plan: p }); listChanged(actor, l.name, 'added'); }
+  update('plan', p.id, { listed_at: Date.now() }); return need.length;
+}
+function removeMeal(id) {
+  const ids = all('SELECT item_id FROM plan_items WHERE plan_id=?', id).map(r => r.item_id);
+  run('DELETE FROM plan WHERE id=?', id); ids.forEach(recount); return ids.length;
 }
 
 /* ---------- chores ---------- */
@@ -194,7 +218,7 @@ on('POST', '/setup', ({ b }) => {
   const names = (b.names || []).map(n => text(n, 30)).filter(Boolean); need(names.length, 'Add at least one name.');
   tx(() => {
     names.forEach((name, i) => insert('members', { id: uid(), name, color: i, position: i }));
-    insert('stores', { id: uid(), name: 'Grocery store', position: 0 });
+    ensureAllItems();
     for (const n of ['Salt', 'Black pepper', 'Olive oil', 'Vegetable oil']) insert('pantry', { key: keyOf(n), name: n });
   });
   firstExamples();
@@ -214,19 +238,20 @@ on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
   if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
-  if (has(b, 'default_store')) setSetting('default_store', row('stores', b.default_store).id);
+  if (has(b, 'default_store')) setSetting('default_store', b.default_store ? row('stores', b.default_store).id : null);
+  if (has(b, 'auto_list')) setSetting('auto_list', !!b.auto_list);
 });
 on('POST', '/stores', ({ b }) => { const id = uid(); insert('stores', { id, name: need(text(b.name, 40), 'Type a store name.'), position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); return { id }; });
-on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); update('stores', id, { name: need(text(b.name, 40), 'Type a store name.') }); });
+on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); if (id === allStore()) throw new Bad('All items is built in and keeps its name.'); update('stores', id, { name: need(text(b.name, 40), 'Type a store name.') }); });
 on('DELETE', '/stores/:id', ({ id }) => tx(() => {
-  row('stores', id); const other = get('SELECT id FROM stores WHERE id<>? ORDER BY position', id); if (!other) throw new Bad('You need at least one store.');
-  run('UPDATE items SET store_id=? WHERE store_id=?', other.id, id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
+  row('stores', id); if (id === allStore()) throw new Bad('All items is built in and can’t be removed.');
+  run('UPDATE items SET store_id=? WHERE store_id=?', allStore(), id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
 }));
 on('PUT', '/pantry', ({ b }) => tx(() => { run('DELETE FROM pantry'); for (const n of lines(b.names)) run('INSERT OR IGNORE INTO pantry VALUES(?,?)', keyOf(n), n.slice(0, 80)); }));
 
 on('POST', '/items', ({ b, actor }) => {
   const p = parseIngredient(need(text(b.text, 160), 'Type something to add.'));
-  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: p.name[0].toUpperCase() + p.name.slice(1), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor });
+  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor });
   listChanged(actor, p.name, 'added'); return { id };
 });
 on('POST', '/items/bulk', ({ b, actor }) => {
@@ -234,7 +259,7 @@ on('POST', '/items/bulk', ({ b, actor }) => {
     for (const l of (b.lines || []).slice(0, 500)) {
       const name = text(l.name, 120); if (!name) continue;
       const amounts = (Array.isArray(l.amounts) ? l.amounts : []).filter(a => Number.isFinite(a?.q)).map(a => ({ q: a.q, u: text(a.u, 20) }));
-      addItem({ name: name[0].toUpperCase() + name.slice(1), amounts, section: l.section, store_id: l.store_id, sources: lines(l.recipes), actor });
+      addItem({ name: upFirst(name), amounts, section: l.section, store_id: l.store_id, sources: lines(l.recipes), actor });
     }
     for (const id of b.plan_ids || []) run('UPDATE plan SET listed_at=? WHERE id=?', Date.now(), String(id));
   });
@@ -244,14 +269,15 @@ on('PATCH', '/items/:id', ({ b, id, actor }) => {
   const i = row('items', id), o = {};
   if (has(b, 'checked')) { o.checked_at = b.checked ? Date.now() : null; o.checked_by = b.checked ? actor || null : null; }
   if (has(b, 'name')) { o.name = need(text(b.name, 120), 'Type a name.'); o.key = keyOf(o.name); }
-  if (has(b, 'amount_text')) { o.amounts = S(parseAmounts(b.amount_text)); if (b.amount_text.trim() && o.amounts === '[]') throw new Bad('Write the amount with a number first, like “2 lb”.'); }
+  // Typing a new amount takes over from what the meals added up to.
+  if (has(b, 'amount_text') && b.amount_text.trim() !== fmtAmounts(J(i.amounts))) { o.amounts = o.base = S(parseAmounts(b.amount_text)); if (b.amount_text.trim() && o.amounts === '[]') throw new Bad('Write the amount with a number first, like “2 lb”.'); o.manual = 1; o.base_sources = i.sources; run('DELETE FROM plan_items WHERE item_id=?', id); }
   if (has(b, 'section') && SECTIONS.includes(b.section)) o.section = b.section;
   if (has(b, 'store_id')) o.store_id = row('stores', b.store_id).id;
   update('items', id, o);
   if ((o.section && o.section !== i.section) || (o.store_id && o.store_id !== i.store_id)) learn(o.key || i.key, o.section !== i.section ? o.section ?? null : null, o.store_id !== i.store_id ? o.store_id ?? null : null);
 });
 on('DELETE', '/items/:id', ({ id, actor }) => { const i = row('items', id); run('DELETE FROM items WHERE id=?', id); if (!i.checked_at) listChanged(actor, i.name, 'removed'); });
-on('POST', '/items/clear', ({ b }) => { b.store_id ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
+on('POST', '/items/clear', ({ b }) => { b.store_id && b.store_id !== allStore() ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
 
 on('POST', '/chores', ({ b }) => { const id = uid(); insert('chores', { id, created_at: Date.now(), ...choreFields(b) }); return { id }; });
 on('POST', '/chores/examples', () => { if (get('SELECT id FROM chores WHERE example=1 AND deleted=0')) throw new Bad('The examples are already on your list.', 409); addExamples(); });
@@ -296,23 +322,26 @@ on('POST', '/recipes/import', async ({ b }) => {
 on('POST', '/recipes', async ({ b }) => { const o = recipeFields(b), id = uid(); o.image = await imageFrom(b); insert('recipes', { id, created_at: Date.now(), ...o }); return { id }; });
 on('GET', '/recipes/:id', ({ id }) => recipe(id));
 on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
-on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('recipes', id, { deleted: 1 }); run('DELETE FROM plan WHERE recipe_id=? AND date>?', id, today()); }));
+on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('recipes', id, { deleted: 1 }); for (const p of all('SELECT id FROM plan WHERE recipe_id=? AND date>?', id, today())) removeMeal(p.id); }));
 
 on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), q.get('meal') === 'lunch' ? 'lunch' : 'dinner', {}, q.get('kind') === 'extra'));
-on('POST', '/plan', ({ b }) => { const p = planEntry(b); insert('plan', p); return { id: p.id }; });
-on('PATCH', '/plan/:id', ({ b, id }) => { row('plan', id); const o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; if (has(b, 'extra')) o.extra = b.extra ? 1 : 0; update('plan', id, o); });
-on('DELETE', '/plan/:id', ({ id }) => { row('plan', id); run('DELETE FROM plan WHERE id=?', id); });
-on('POST', '/plan/fill', ({ b }) => {
+on('POST', '/plan', ({ b, actor }) => tx(() => { const p = planEntry(b); insert('plan', p); return { id: p.id, listed: b.had ? 0 : listMeal(p, actor) }; }));
+on('PATCH', '/plan/:id', ({ b, id }) => tx(() => { const p = row('plan', id), o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; if (has(b, 'extra')) o.extra = b.extra ? 1 : 0; update('plan', id, o);
+  const from = p.servings || get('SELECT servings FROM recipes WHERE id=?', p.recipe_id)?.servings;
+  if (o.servings && from && o.servings !== from) for (const x of all('SELECT * FROM plan_items WHERE plan_id=?', id)) { run('UPDATE plan_items SET amounts=? WHERE plan_id=? AND item_id=?', S(J(x.amounts).map(a => ({ ...a, q: a.q * o.servings / from }))), id, x.item_id); recount(x.item_id); }
+}));
+on('DELETE', '/plan/:id', ({ id }) => tx(() => { row('plan', id); return { unlisted: removeMeal(id) }; }));
+on('POST', '/plan/fill', ({ b, actor }) => tx(() => {
   const from = day(b.from) < today() ? today() : b.from, to = day(b.to); if (diffDays(to, from) > 31) throw new Bad('Plan up to a month at a time.');
   const ids = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
     if (get("SELECT id FROM plan WHERE date=? AND meal='dinner' AND extra=0", d)) continue;
     const s = suggestions(d, 'dinner', { limit: 1 })[0]; if (!s) continue;
-    const p = planEntry({ date: d, meal: 'dinner', recipe_id: s.recipe_id }); insert('plan', p); ids.push(p.id);
+    const p = planEntry({ date: d, meal: 'dinner', recipe_id: s.recipe_id }); insert('plan', p); listMeal(p, actor); ids.push(p.id);
   }
   return { ids };
-});
-on('POST', '/plan/undo-fill', ({ b }) => { for (const id of b.ids || []) run('DELETE FROM plan WHERE id=?', String(id)); });
+}));
+on('POST', '/plan/undo-fill', ({ b }) => tx(() => { for (const id of b.ids || []) removeMeal(String(id)); }));
 on('GET', '/ingredients', ({ q }) => {
   if (q.get('recipe')) { const r = row('recipes', q.get('recipe')); return { lines: gather([{ recipe_id: r.id, servings: int(q.get('servings'), 1, 99) }]), entries: [] }; }
   const e = all('SELECT * FROM plan WHERE recipe_id IS NOT NULL AND skipped=0 AND listed_at IS NULL AND date BETWEEN ? AND ? ORDER BY date', day(q.get('from')), day(q.get('to')));
