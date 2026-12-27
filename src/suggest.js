@@ -9,7 +9,7 @@ const every = n => n <= 10 ? `${Math.round(n)} days` : n < 60 ? `${Math.round(n 
 export function suggest({ recipes, had, planned, date, meal, today, minGap = 7, exclude = [], limit = 12 }) {
   const out = [];
   for (const r of recipes) {
-    if (exclude.includes(r.id) || (r.meal !== 'any' && r.meal !== meal)) continue;
+    if (exclude.includes(r.id) || (meal !== 'snack' && r.meal !== 'any' && r.meal !== meal)) continue;
     if ((planned.get(r.id) || []).some(d => Math.abs(diffDays(d, date)) < minGap)) continue;
     const dates = [...new Set(had.get(r.id) || [])];
     const last = dates.at(-1);

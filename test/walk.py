@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright
 from PIL import Image, ImageDraw
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'; os.makedirs(OUT, exist_ok=True)
 data = tempfile.mkdtemp(); PORT = '8099'; U = 'http://localhost:' + PORT; errs = []
-srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
+srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver', 'STARTER_RECIPES': '0'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
 def api(m, p, b=None, me=''):
     r = urllib.request.Request(U + '/api' + p, method=m, data=json.dumps(b).encode() if b is not None else None, headers={'x-homechore': '1', 'x-member': me, 'content-type': 'application/json'}); return json.load(urllib.request.urlopen(r))
 def art(name, w, h, a, b):  # plain shapes stand in for photos
@@ -44,12 +44,18 @@ try:
         g.click('[data-act=ctab][data-id=history]'); g.click('[data-act=entry] >> nth=0'); g.wait_for_selector('#entry-form'); g.click('[data-act=unlog]'); g.wait_for_selector('.gone'); shot(g, '09-history'); g.click('[data-act=ctab][data-id=scores]'); g.wait_for_selector('.score'); shot(g, '10-scores')
         c = api('POST', '/stores', {'name': 'Costco'}, A)['id']; api('POST', '/items', {'text': '2 lb chicken'}, A); api('POST', '/items', {'text': 'milk', 'store_id': c}, A)
         for i, t in enumerate(('meals', 'recipes', 'shopping')): tab(g, t); shot(g, f'1{i + 1}-{t}')
+        # a pasted list: these addresses are blocked here, so only the links are kept
+        g.evaluate("location.hash='recipes'"); g.click('[data-act=new-recipe]'); g.click('[data-act=list-import]'); shot(g, '15-list'); g.fill('[name=text]', 'Lentils\nhttp://localhost/x\n\nCurry\nhttps://192.168.0.1/y\n\nHummus\nhttp://127.0.0.1:1/z'); g.click('#list-form .main'); g.wait_for_selector('.err:has-text("No links")'); g.fill('[name=text]', 'Lentils\nhttps://recipes.invalid/lentils\n\nHummus\nhttps://recipes.invalid/hummus'); g.click('#list-form .main'); g.wait_for_selector('text=2 recipes couldn’t be read'); shot(g, '15-bare'); g.locator('.li', has_text='Lentils').click(); g.wait_for_selector('text=only the link is saved'); shot(g, '15-one'); g.click('[data-act=close]')
+        for r3 in api('GET', '/state')['recipes']: r3['bare'] and api('DELETE', '/recipes/' + r3['id'], {})
         # sides: never suggested as dinner, easy to add to one
         g.evaluate("location.hash='recipes'"); g.click('[data-act=new-recipe]'); g.click('[data-act=blank-recipe]'); g.fill('[name=title]', 'Caesar salad'); g.locator('.picks label', has_text='Full meal').click(); g.locator('.picks label', has_text='Side').click(); g.locator('.picks label', has_text='Salad').click(); shot(g, '16-tags'); g.click('#recipe-form button.main'); g.wait_for_selector('.tag:has-text("Side, Salad")'); shot(g, '17-recipes')
         tab(g, 'meals'); g.locator('.addmeal[data-meal=dinner]').first.click() if g.locator('.addmeal[data-meal=dinner]').count() else (g.click('[data-act=week][data-id="1"]'), g.locator('.addmeal[data-meal=dinner]').first.click()); g.wait_for_selector('text=Suggested'); assert 'Caesar' not in g.inner_text('#picks'); g.locator('#picks .li', has_text='Baked ziti').click()
         g.click('#toast button:has-text("Add a side")'); g.wait_for_selector('#picks .li:has-text("Caesar salad")'); assert 'ziti' not in g.inner_text('#picks'); shot(g, '18-side'); g.locator('#picks .li', has_text='Caesar salad').click(); g.wait_for_selector('.meal.extra:has-text("Caesar salad")'); shot(g, '19-meal')
+        assert g.locator('.subs .meal.extra', has_text='Caesar salad').count() == 1
+        g.locator('.snacks .addmeal').click(); g.fill('#pq', 'Pretzels'); g.locator('#picks .li', has_text='Just write').click(); g.wait_for_selector('.snacks .meal:has-text("Pretzels")'); g.locator('.snacks').scroll_into_view_if_needed(); shot(g, '19-snacks')
         tab(g, 'shopping'); g.wait_for_selector('text=For Baked ziti'); assert 'All items' in g.locator('.chip').first.inner_text(); assert g.locator('.li', has_text='Milk').locator('.tag').inner_text() == 'Costco'; shot(g, '19-shopping')
         g.locator('.chip', has_text='Costco').click(); assert g.locator('#view .li').count() == 1; g.locator('.chip', has_text='All items').click()
+        g.locator('.li', has_text='Milk').locator('.check').click(); g.click('[data-act=clear]'); g.wait_for_selector('text=Buy again'); g.wait_for_timeout(300); shot(g, '19-again'); g.type('#qi', '2 mi'); g.wait_for_selector('.matches'); shot(g, '19-match'); g.locator('.matches .li', has_text='Milk').click(); g.wait_for_selector('.li:has-text("Milk") .tag:has-text("Costco")')
         api('POST', '/plan', {'date': T, 'meal': 'dinner', 'title': 'Garlic bread', 'extra': True}, A); tab(g, 'today'); g.wait_for_selector('.with:has-text("Garlic bread")'); shot(g, '19-today')
         tab(g, 'today'); g.click('[data-act=settings]'); g.wait_for_selector('text=House photo'); shot(g, '14-settings'); g.click(f'[data-act=ren][data-kind=members][data-id="{B}"]'); g.wait_for_selector('.portrait'); shot(g, '15-person')
         d = page(1280, 860); d.goto(U); shot(d, '20-who'); d.click('.big:has-text("Riley")'); d.wait_for_selector('.home')

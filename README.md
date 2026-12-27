@@ -31,6 +31,7 @@ To restore:
 - `src/food.js`: reading ingredients, adding amounts, store sections
 - `src/suggest.js`: meal suggestions
 - `src/tags.js`: what a recipe is (full meal, side, salad and so on) and which ones count as meals
+- `src/starter-recipes.js`: the notes list and snacks loaded once into a new library
 - `src/importer.js`: recipe import
 - `public/`: the app itself, plain HTML, CSS and JavaScript with no build step
 

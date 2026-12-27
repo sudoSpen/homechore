@@ -22,6 +22,16 @@ addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('plan', 'extra', 'INTEGER NOT NULL DEFAULT 0');
+// Things bought before, so they can be offered again with the right store.
+if (!db.prepare('PRAGMA table_info(item_memory)').all().some(x => x.name === 'name')) {
+  addColumn('item_memory', 'name', "TEXT NOT NULL DEFAULT ''"); addColumn('item_memory', 'times', 'INTEGER NOT NULL DEFAULT 0'); addColumn('item_memory', 'last_at', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec("INSERT INTO item_memory(key,name,last_at) SELECT key,name,added_at FROM items WHERE 1 ON CONFLICT(key) DO UPDATE SET name=excluded.name");
+}
+// Sides belong to a main dish, so they move with it.
+if (!db.prepare('PRAGMA table_info(plan)').all().some(x => x.name === 'main_id')) {
+  addColumn('plan', 'main_id', 'TEXT');
+  db.exec('UPDATE plan SET main_id=(SELECT m.id FROM plan m WHERE m.date=plan.date AND m.meal=plan.meal AND m.extra=0 ORDER BY m.created_at LIMIT 1) WHERE extra=1');
+}
 // What each planned meal put on the shopping list, so removing the meal can take it back off.
 // An item's amount is what people typed (base) plus what meals need (plan_items).
 db.exec(`CREATE TABLE IF NOT EXISTS plan_items(plan_id TEXT NOT NULL REFERENCES plan(id) ON DELETE CASCADE, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, title TEXT NOT NULL, amounts TEXT NOT NULL, PRIMARY KEY(plan_id, item_id)); CREATE INDEX IF NOT EXISTS plan_items_item ON plan_items(item_id)`);

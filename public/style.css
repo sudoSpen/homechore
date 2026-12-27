@@ -206,3 +206,14 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 /* Sides ride along with the main */
 .meal.extra{min-height:40px;padding-left:9px;font-size:16px;color:var(--soft)}.meal.extra .plate{width:32px;height:32px;font-size:15px;border-width:2px;padding:2px}
 .with{font:600 19px/1.25 var(--head);margin-top:2px}.tag{font-weight:650;color:var(--ink);background:var(--tint);border-radius:8px;padding:2px 8px;margin-right:4px;font-size:13px;display:inline-block}
+
+/* Tiers: the main dish on top, everything that goes with it hanging underneath */
+.slot{align-items:flex-start}.slot>.soft{padding-top:15px}.meal:not(.extra){font-weight:650}
+.subs{margin-left:20px;padding:0 0 4px 20px;position:relative}.subs>*{position:relative}.subs .meal.extra{padding-left:0}
+.subs>*::before{content:'';position:absolute;left:-20px;top:-8px;width:15px;height:calc(50% + 8px);border-left:3px solid var(--line);border-bottom:3px solid var(--line);border-bottom-left-radius:12px}.subs>*+*::before{top:-24px;height:calc(50% + 24px)}
+.addside{display:block;min-height:40px;color:var(--rim);font-weight:550;font-size:15px;width:100%;text-align:left}
+.snacks{background:var(--butter);color:var(--butter-ink)}.snacks h3 span,.snacks .meal{color:inherit}.snacks .addmeal{color:inherit;font-weight:700}.snacks .tick{color:#1f7a4a}.snacks .plate{background:#fff;border-color:#4b3700}
+
+.matches{margin:-6px 0 18px}.matches .li{min-height:50px;color:inherit}.matches svg{color:var(--rim)}
+.againrow{margin-bottom:12px}.againrow h3{margin:0 2px 8px;color:var(--soft)}.againrow .chips{margin-bottom:0}
+@media(min-width:900px){.againrow{margin-bottom:20px}}

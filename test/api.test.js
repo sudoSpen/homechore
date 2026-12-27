@@ -1,5 +1,5 @@
 import test, { after } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
-process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1';
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0';
 const { server, tick } = await import('../src/server.js'); const { today, addDays } = await import('../src/dates.js');
 await new Promise(r => server.listening ? r() : server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`; let me = '';
@@ -76,4 +76,33 @@ test('all items covers every store', async () => {
   const target = (await api('POST', '/stores', { name: 'Target' })).id; await api('POST', '/items', { text: '2 batteries', store_id: target }); const b = await find('Batteries'); assert.deepEqual([b.store_id, b.amount_text, (await st()).items.filter(i => i.key === 'battery').length], [target, '2', 1]);
   await api('PATCH', '/stores/' + every, { name: 'x' }, 400); await api('DELETE', '/stores/' + every, {}, 400); await api('DELETE', '/stores/' + target, {}); assert.equal((await find('Batteries')).store_id, every);
   await api('PATCH', '/items/' + b.id, { checked: true }); await api('POST', '/items/clear', { store_id: every }); assert.equal(await find('Batteries'), undefined);
+});
+test('a pasted notes list imports in the background, and failures keep their link', async () => {
+  let broken = true; const site = http.createServer((q, s) => { if (q.url === '/b' && broken) { s.statusCode = 403; return s.end(); } s.end(`<script type="application/ld+json">${JSON.stringify([{ '@type': 'Recipe', name: 'Site name ' + q.url, recipeIngredient: ['1 cup rice'], recipeInstructions: [{ '@type': 'HowToStep', text: 'Cook.' }] }])}</script>`); }).listen(0), u = `http://127.0.0.1:${site.address().port}`;
+  const idle = async () => { for (let i = 0; i < 100; i++) { const s = await st(); if (!s.importing) return s; await new Promise(r => setTimeout(r, 30)); } throw new Error('stuck'); };
+  const r = await api('POST', '/recipes/import-list', { text: `These are ours\n\nRice One \n${u}/a#jump-1\n\nPair\n${u}/b\n${u}/c\n` }); assert.equal(r.adding, 3); let s = await idle();
+  const by = Object.fromEntries(s.recipes.map(x => [x.title, x])); assert.equal(by['Rice One'].bare, false); assert.equal(by.Pair.bare, true); assert.ok(by['Pair (127.0.0.1)']); assert.equal((await api('GET', '/recipes/' + by.Pair.id)).source_url, u + '/b');
+  assert.equal((await api('POST', '/plan', { date: addDays(t, 60), meal: 'dinner', recipe_id: by.Pair.id })).listed, 0);
+  broken = false; await api('POST', '/recipes/retry', { id: by.Pair.id }); s = await idle(); assert.deepEqual((await api('GET', '/recipes/' + by.Pair.id)).ingredients, ['1 cup rice']);
+  assert.deepEqual(await api('POST', '/recipes/import-list', { text: `${u}/a` }), { adding: 0, already: 1 }); await api('POST', '/recipes/import-list', { text: 'nothing here' }, 400); site.close();
+});
+test('sides sit under a main and follow it; snacks belong to the week', async () => {
+  const D = addDays(t, 70), E = addDays(t, 71), P = async id => (await st()).plan.find(p => p.id === id);
+  const side = await api('POST', '/plan', { date: D, meal: 'dinner', title: 'Slaw', extra: true }); assert.equal((await P(side.id)).main_id, null);
+  const main = await api('POST', '/plan', { date: D, meal: 'dinner', title: 'Ribs' }); assert.equal((await P(side.id)).main_id, main.id, 'a waiting side joins the main');
+  await api('PATCH', '/plan/' + main.id, { date: E }); assert.equal((await P(side.id)).date, E); await api('PATCH', '/plan/' + main.id, { skipped: true }); assert.equal((await P(side.id)).skipped, true);
+  await api('DELETE', '/plan/' + main.id, {}); assert.equal((await P(side.id)).main_id, null);
+  const nut = (await api('POST', '/recipes', { title: 'Trail mix', ingredients: '1 cup cashews' })).id; assert.deepEqual((await api('GET', '/recipes/' + nut)).tags, ['snack']);
+  const ids = async q => (await api('GET', `/suggestions?date=${D}&${q}`)).map(x => x.recipe_id); assert.ok((await ids('meal=snack')).includes(nut)); assert.ok(!(await ids('meal=dinner')).includes(nut)); assert.ok(!(await ids('meal=dinner&kind=extra')).includes(nut));
+  const a = await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: nut }), b = await api('POST', '/plan', { date: D, meal: 'snack', title: '2 boxes granola bars' }); assert.deepEqual([a.listed, b.listed], [1, 1]);
+  const bars = (await st()).items.find(i => i.name === 'Granola bars'); assert.equal(bars.amount_text, '2 boxes'); await api('DELETE', '/plan/' + b.id, {}); assert.ok(!(await st()).items.some(i => i.id === bars.id));
+});
+test('items and their stores are remembered', async () => {
+  const store = (await api('POST', '/stores', { name: 'Sprouts' })).id, find = async () => (await st()).items.find(i => i.name === 'Garlic'), known = async () => (await st()).known.find(k => k.key === 'garlic');
+  for (const i of (await st()).items) await api('DELETE', '/items/' + i.id, {});
+  await api('POST', '/items', { text: 'garlic' }); await api('PATCH', '/items/' + (await find()).id, { store_id: store }); await api('PATCH', '/items/' + (await find()).id, { checked: true }); await api('POST', '/items/clear', {});
+  assert.equal((await known()).times, 1); assert.equal((await known()).store_id, store);
+  await api('POST', '/items', { text: '2 garlic' }); assert.equal((await find()).store_id, store); const id = (await find()).id; await api('PATCH', '/items/' + id, { checked: true }); await api('PATCH', '/items/' + id, { checked: false }); assert.equal((await known()).times, 1); await api('DELETE', '/items/' + id, {});
+  const r = (await api('POST', '/recipes', { title: 'Garlic pasta', ingredients: '3 cloves garlic, minced' })).id; await api('POST', '/plan', { date: addDays(t, 80), meal: 'dinner', recipe_id: r }); assert.equal((await find()).store_id, store, 'planned meals use the remembered store');
+  await api('POST', '/items/forget', { key: 'garlic' }); assert.equal(await known(), undefined);
 });
