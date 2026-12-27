@@ -69,7 +69,7 @@ function state() {
   const t = today(), { had, planned } = mealHistory(t), worth = values();
   return {
     version: VERSION, today: t, sections: SECTIONS, tags: TAGS, push_key: publicKey, settings: settings(),
-    members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, ...J(m.notify) } })),
+    members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"),
