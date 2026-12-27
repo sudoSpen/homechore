@@ -4,7 +4,7 @@ import { isDate, addDays, diffDays, today, clock, weekday } from './dates.js';
 import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
 import { suggest } from './suggest.js'; import { TAGS, isMeal, fits, cleanTags, guessTags } from './tags.js';
-import { importRecipe, download, imageExt, safeUrl, ImportError } from './importer.js';
+import { importRecipe, parseShared, download, imageExt, safeUrl, ImportError } from './importer.js';
 import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
@@ -198,6 +198,7 @@ function recipeFields(b, old) {
   if (has(b, 'notes')) o.notes = long(b.notes);
   if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
   if (has(b, 'tags')) o.tags = S(cleanTags(b.tags)); else if (!old) o.tags = S(guessTags(o.title));
+  if (o.ingredients && o.ingredients !== '[]') o.import_error = '';
   if (has(b, 'favorite')) o.favorite = b.favorite ? 1 : 0;
   return o;
 }
@@ -229,14 +230,15 @@ function readList(raw) {
   return out.slice(0, 80);
 }
 async function importOne({ id, title, tags, url }) {
-  let r = null; try { r = await importRecipe(url); } catch (e) { console.warn(`Recipe not imported (${url}): ${e.message}`); }
+  let r = null, why = ''; try { r = await importRecipe(url); if (!r.found) why = 'No recipe was found on that page.'; } catch (e) { why = e instanceof ImportError ? e.message : 'That page couldn’t be read.'; }
+  if (why) console.warn(`Recipe not imported (${url}): ${why}`);
   const image = r?.image_url ? await imageFrom({ image_url: r.image_url }) : '';
   if (id) { // another try at one that only had its link
-    const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || !r?.found || old.ingredients !== '[]') return;
+    const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || old.ingredients !== '[]') return; if (!r?.found) return void run('UPDATE recipes SET import_error=? WHERE id=?', why, id);
     const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {} }, old); if (old.steps === '[]') o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
     for (const k of ['servings', 'prep_min', 'cook_min', 'total_min']) if (!old[k] && r[k]) o[k] = int(r[k], 1, 9999); return update('recipes', id, o);
   }
-  const name = title || r?.title || fromLink(url), o = recipeFields({ ...(r || {}), title: name, source_url: url, tags: tags || r?.tags || guessTags(name) }); insert('recipes', { id: uid(), created_at: Date.now(), ...o, image });
+  const name = title || r?.title || fromLink(url), o = recipeFields({ ...(r || {}), title: name, source_url: url, tags: tags || r?.tags || guessTags(name) }); insert('recipes', { id: uid(), created_at: Date.now(), ...o, image, import_error: why });
 }
 function enqueue(list) {
   if (job.done >= job.total) job.done = job.total = 0;
@@ -434,6 +436,13 @@ on('POST', '/snacks', ({ b }) => tx(() => {
   if (b.id) { update('recipes', r.id, { title }); run('UPDATE plan SET title=? WHERE recipe_id=? AND date>=?', title, r.id, today()); }
   if (b.store_id) { learn(keyOf(title), null, row('stores', b.store_id).id); } return { id: r.id };
 }));
+on('POST', '/recipes/parse', ({ b }) => {
+  const url = b.url ? safeUrl(b.url).href : '', old = url ? all("SELECT id,title,ingredients FROM recipes WHERE deleted=0 AND source_url<>''").length && all('SELECT * FROM recipes WHERE deleted=0').find(r => r.source_url && sameUrl(r.source_url) === sameUrl(url)) : b.id ? row('recipes', b.id) : null;
+  if (old && old.ingredients !== '[]' && !b.id) return { duplicate: { id: old.id, title: old.title } };
+  const r = parseShared({ url: url || old?.source_url || '', title: text(b.title, 300), ld: b.ld, text: String(b.text || '') });
+  if (!r.found) throw new Bad('I couldn’t find a list of ingredients in that. Copy the whole page, including the word “Ingredients”.', 422);
+  return { recipe: { ...r, title: old?.title || r.title || (url ? fromLink(url) : '') }, id: old?.id || null };
+});
 on('POST', '/recipes/import-list', ({ b }) => {
   const list = readList(b.text); if (!list.length) throw new Bad('No links found. Each recipe needs a web address starting with https://');
   const have = new Set(all("SELECT source_url FROM recipes WHERE deleted=0 AND source_url<>''").map(r => sameUrl(r.source_url))), fresh = list.filter(x => !have.has(sameUrl(x.url)));
@@ -442,7 +451,7 @@ on('POST', '/recipes/import-list', ({ b }) => {
 on('POST', '/recipes/retry', ({ b }) => { const waiting = new Set(job.queue.map(x => x.id)), l = all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''").filter(r => (!b.id || r.id === b.id) && !waiting.has(r.id)); enqueue(l); return { trying: l.length }; });
 on('POST', '/recipes', async ({ b }) => { const o = recipeFields(b), id = uid(); o.image = await imageFrom(b); insert('recipes', { id, created_at: Date.now(), ...o }); return { id }; });
 on('GET', '/recipes/:id', ({ id }) => recipe(id));
-on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
+on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data || (b.image_url && !row('recipes', id).image)) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
 on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('recipes', id, { deleted: 1 }); for (const p of all('SELECT id FROM plan WHERE recipe_id=? AND date>?', id, today())) removeMeal(p.id); }));
 
 on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), MEALS.includes(q.get('meal')) ? q.get('meal') : 'dinner', {}, q.get('meal') === 'snack' ? 'snack' : q.get('kind') === 'extra' ? 'extra' : 'main'));
@@ -473,7 +482,7 @@ on('GET', '/ingredients', ({ q }) => {
   return { lines: gather(e), entries: e.map(({ id, title, date, meal }) => ({ id, title, date, meal })) };
 });
 
-const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import']);
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse']);
 on('POST', '/push/subscribe', ({ b, actor }) => {
   member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
   if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');
@@ -550,7 +559,13 @@ export function tick(now = new Date()) {
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
 }
 const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };
-firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
+// A better reader deserves another go at recipes it couldn't read before.
+const READER = 2;
+function rereadBare() {
+  if (process.env.STARTER_RECIPES === '0' || setting('reader', 1) >= READER) return; setSetting('reader', READER);
+  enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
+}
+firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);
 server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
 setInterval(safeTick, 60000).unref();

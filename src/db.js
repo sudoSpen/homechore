@@ -31,6 +31,7 @@ if (!db.prepare('PRAGMA table_info(item_memory)').all().some(x => x.name === 'na
 // with promo_price counting until promo_until. Your own price wins over a feed, except while a promo is on.
 db.exec(`CREATE TABLE IF NOT EXISTS prices(key TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'you', name TEXT NOT NULL, price REAL NOT NULL, q REAL NOT NULL, u TEXT NOT NULL DEFAULT '', promo_price REAL, promo_until TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(key, source))`);
 addColumn('recipes', 'nutrition', "TEXT NOT NULL DEFAULT ''"); // '' means the website hasn't been asked yet
+addColumn('recipes', 'import_error', "TEXT NOT NULL DEFAULT ''");
 // Sides belong to a main dish, so they move with it.
 if (!db.prepare('PRAGMA table_info(plan)').all().some(x => x.name === 'main_id')) {
   addColumn('plan', 'main_id', 'TEXT');

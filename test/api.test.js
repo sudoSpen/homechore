@@ -144,3 +144,11 @@ test('a chore finished yesterday can be logged today', async () => {
   const weekly = (await mk({ repeat_type: 'days', repeat_every: 7 })).id, k = await api('POST', `/chores/${weekly}/complete`, {}); assert.equal(await due(weekly), addDays(t, 7)); await api('PATCH', '/completions/' + k.id, { done_on: y }); assert.equal(await due(weekly), addDays(y, 7));
   assert.equal((await api('GET', '/completions')).rows.find(r => r.id === k.id).done_on, y);
 });
+test('a pasted page completes a link-only recipe', async () => {
+  const site = http.createServer((q, s) => { if (q.url === '/loop' && !/seen=1/.test(q.headers.cookie || '')) { s.writeHead(302, { 'set-cookie': 'seen=1; Path=/', location: '/loop' }); return s.end(); } if (q.url === '/loop') return s.end('<h2>Ingredients</h2><ul><li>1 cup oats</li><li>2 cups milk</li></ul><h2>Directions</h2><p>Simmer the oats slowly.</p>'); s.statusCode = 403; s.end(); }).listen(0), u = `http://127.0.0.1:${site.address().port}`;
+  const idle = async () => { for (let i = 0; i < 100; i++) { const s = await st(); if (!s.importing) return s; await new Promise(r => setTimeout(r, 30)); } };
+  await api('POST', '/recipes/import-list', { text: `Blocked Bake\n${u}/no\nCookie Oats\n${u}/loop` }); let s = await idle(); const b = s.recipes.find(r => r.title === 'Blocked Bake'); assert.equal(b.bare, true); assert.equal(s.recipes.find(r => r.title === 'Cookie Oats').bare, false);
+  assert.match((await api('GET', '/recipes/' + b.id)).import_error, /blocks apps/);
+  const page = 'Ingredients\n2 cups flour\n1 cup sugar\nDirections\nBake until golden brown.'; const p = await api('POST', '/recipes/parse', { id: b.id, text: page }); assert.equal(p.recipe.title, 'Blocked Bake'); await api('PATCH', '/recipes/' + b.id, { ...p.recipe, tags: undefined });
+  const d = await api('GET', '/recipes/' + b.id); assert.deepEqual([d.ingredients.length, d.steps.length, d.import_error], [2, 1, '']); assert.equal((await api('POST', '/recipes/parse', { url: u + '/no', text: page })).duplicate.id, b.id); await api('POST', '/recipes/parse', { text: 'hello' }, 422); site.close();
+});
