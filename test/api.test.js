@@ -1,6 +1,6 @@
 import test, { after } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0';
-const fake = krogerFake(); await new Promise(r => fake.srv.listen(0, '127.0.0.1', r)); process.env.KROGER_URL = `http://127.0.0.1:${fake.srv.address().port}`; process.env.KROGER_GAP_MS = '1';
+const fake = krogerFake(); await new Promise(r => fake.srv.listen(0, '127.0.0.1', r)); process.env.KROGER_URL = `http://127.0.0.1:${fake.srv.address().port}`; process.env.KROGER_GAP_MS = '1'; process.env.TIMER_GRACE_MS = '1';
 const { server, tick } = await import('../src/server.js'); const { today, addDays } = await import('../src/dates.js');
 await new Promise(r => server.listening ? r() : server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`; let me = '';
@@ -219,4 +219,10 @@ test('store prices: connect, match, sales, and staying private', async () => {
   f.shelf[4].items[0].price = { regular: 5.99, promo: 4.5 }; const real = Date.now; Date.now = () => real() + 21 * 3600e3; try { tick(); await until(async () => (await it('milk')).shelf?.price === 4.5, 'refreshed the next day'); assert.equal((await it('milk')).shelf.name, 'Organic Valley Whole Milk', 'keeps the chosen product'); } finally { Date.now = real; }
   f.opt.ok = false; Date.now = () => real() + 80 * 3600e3; try { assert.equal((await it('milk')).shelf, undefined, 'old prices are not shown'); tick(new Date(real())); await until(async () => (await st()).kroger.error, 'a rejected key is reported'); } finally { Date.now = real; f.opt.ok = true; }
   await api('POST', '/kroger/disconnect', {}); assert.equal((await st()).kroger, null); f.srv.close(); f.srv.closeAllConnections();
+});
+test('cooking timers reach a locked phone, unless stopped', async () => {
+  const webpush = (await import('web-push')).default, real = webpush.sendNotification, sent = []; webpush.sendNotification = async (s, p) => { sent.push(JSON.parse(p)); }; const key = Buffer.alloc(65, 4).toString('base64url');
+  await api('POST', '/push/subscribe', { subscription: { endpoint: 'https://push.example/cook', keys: { p256dh: key, auth: 'AAAAAAAAAAAAAAAAAAAAAA' } } });
+  await api('POST', '/timers', { id: 't1', label: 'Rice, step 2', until: Date.now() + 40 }); await api('POST', '/timers', { id: 't2', label: 'Never', until: Date.now() + 60 }); await api('POST', '/timers/t2/stop', {}); await api('POST', '/timers', { id: 't3', until: 5 }, 400);
+  await new Promise(r => setTimeout(r, 200)); assert.deepEqual(sent.map(x => [x.title, x.body]), [['Timer done', 'Rice, step 2']]); webpush.sendNotification = real; await api('POST', '/push/unsubscribe', { endpoint: 'https://push.example/cook' });
 });

@@ -600,13 +600,21 @@ on('POST', '/kroger/disconnect', () => tx(() => { setSetting('kroger', null); ru
 on('POST', '/kroger/choices', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); return { products: (await krogerCall(() => kroger.search(k, k.loc.id, need(text(b.name, 120), 'Type an item.')))).slice(0, 20).map(({ id, name, size, price, sale }) => ({ id, name, size, price, sale })) }; });
 on('POST', '/kroger/pick', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); const p = await krogerCall(() => kroger.product(k, k.loc.id, need(text(b.id, 60), 'Pick a product.'))); if (!p) throw new Bad('Smith’s doesn’t list that product anymore.'); saveMatch(need(text(b.key, 120), 'Pick an item.'), p, 1); });
 
-const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse', '/api/kroger/connect', '/api/kroger/stores', '/api/kroger/choices']);
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse', '/api/timers', '/api/kroger/connect', '/api/kroger/stores', '/api/kroger/choices']);
 on('POST', '/push/subscribe', ({ b, actor }) => {
   member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
   if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');
   run('INSERT INTO push_subs VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET member_id=excluded.member_id, sub=excluded.sub', u.href, actor, S({ endpoint: u.href, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }), Date.now());
 });
 on('POST', '/push/unsubscribe', ({ b }) => { run('DELETE FROM push_subs WHERE endpoint=?', String(b.endpoint)); });
+// Cooking timers also run here, so a locked phone still gets told. The phone cancels its own when it rings on screen.
+const cooking = new Map();
+on('POST', '/timers', ({ b, actor }) => {
+  const id = need(text(b.id, 60), 'That timer is missing its id.'), who = member(actor).id, wait = Math.round((Number(b.until) || 0) - Date.now()); if (!(wait > 0 && wait <= 864e5)) throw new Bad('Timers can run for up to a day.');
+  clearTimeout(cooking.get(id)); if (cooking.size > 200) throw new Bad('Too many timers.');
+  cooking.set(id, setTimeout(() => { cooking.delete(id); notify(who, null, { title: 'Timer done', body: text(b.label, 160) || 'Time’s up.', url: '/#today', tag: 'timer-' + id }).catch(() => {}); }, wait + Number(process.env.TIMER_GRACE_MS || 2500)).unref());
+});
+on('POST', '/timers/:id/stop', ({ id }) => { clearTimeout(cooking.get(id)); cooking.delete(id); });
 on('POST', '/push/test', async ({ actor }) => ({ sent: await notify(member(actor).id, null, { title: 'HomeChore', body: 'Notifications work on this phone.', url: '/', tag: 'test' }) }));
 
 /* ---------- HTTP ---------- */

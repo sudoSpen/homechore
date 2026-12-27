@@ -110,3 +110,8 @@ test('sizes and packages', async () => {
   eq([packs([{ q: 1.5, u: 'lb' }], sizeOf('1 lb'), true), packs([{ q: 1.5, u: 'lb' }], sizeOf('1 lb')), packs([{ q: 3, u: '' }], sizeOf('1 each')), packs([{ q: 2, u: 'can' }], sizeOf('15 oz')), packs([{ q: 2, u: 'cup' }], sizeOf('16 oz')), packs([], null)], [1.5, 2, 3, 2, 1, 1]);
   const p = (name, cat, brand = '') => ({ name, brand, categories: [cat], price: 1, here: true }); eq(best([p('Chicken Noodle Soup', 'Canned & Packaged'), p('Fresh Chicken Breast', 'Meat & Seafood')], 'Chicken breast', 'Meat & seafood').name, 'Fresh Chicken Breast'); eq(best([p('Garlic Bread', 'Frozen')], 'Garlic powder', 'Spices & baking'), null);
 });
+test('times and ingredients in a step', async () => {
+  await import('../public/ing.js'); await import('../public/cook.js'); const { findTimes: f, usedIn, clockText } = globalThis, secs = s => f(s).map(x => x.secs);
+  eq([secs('Simmer for 8 to 10 minutes'), secs('Bake 1 hour 30 minutes, then rest 10 min.'), secs('Cook 1 1/2 hours'), secs('Chill half an hour'), secs('Roast at 400 degrees'), secs('Boil 3½ minutes'), secs('Cook 5 minutes per side, 5 minutes more')], [[480], [5400, 600], [5400], [1800], [], [210], [300]]);
+  eq(usedIn('Brown the beef with the onion.', ['1 lb ground beef', '2 onions, diced', '1 cup rice', 'For the sauce:']), ['1 lb ground beef', '2 onions, diced']); eq([clockText(5400), clockText(75), clockText(-3)], ['1:30:00', '1:15', '0:00']);
+});

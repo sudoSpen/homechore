@@ -85,13 +85,14 @@ function toast(msg, label, fn, person, extra) {
 }
 const sheet = $('#sheet'), sheetBody = $('#sheet-body');
 function openSheet(title, html, tools = '') {
+  if (ui.cook) leaveCook();
   sheetBody.innerHTML = `<div class="sh"><h2 id="sheet-title">${esc(title)}</h2>${tools}<button class="icon" data-act="close" aria-label="Close">${I.x}</button></div>${html}`;
   sheet.setAttribute('aria-labelledby', 'sheet-title'); if (!sheet.open) { hideKeyboard(); sheet.showModal(); } document.documentElement.classList.add('locked'); sheetBody.scrollTop = 0; ui.sheet = null;
 }
 // Closing also puts the keyboard away. Closing a dialog hands focus back to where it was, which could reopen it.
 const hideKeyboard = () => { const f = document.activeElement; if (f?.matches?.('input, textarea, select')) f.blur(); };
 const closeSheet = () => { if (!sheet.open) return; hideKeyboard(); sheet.close(); hideKeyboard(); };
-sheet.addEventListener('close', () => { ui.sheet = null; if (!sheet.open) ui.forMeal = null; hideKeyboard(); sheet.classList.remove('kb'); document.documentElement.classList.remove('locked'); document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
+sheet.addEventListener('close', () => { ui.sheet = null; if (ui.cook && !sheet.open) leaveCook(); document.body.append($('#timers')); if (!sheet.open) ui.forMeal = null; hideKeyboard(); sheet.classList.remove('kb'); document.documentElement.classList.remove('locked'); document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 // With the keyboard up, an iPhone shrinks and slides the visible area without telling the layout.
 // Pin the sheet to what can actually be seen, so its top and the X never slide out of reach.
@@ -348,13 +349,47 @@ async function recipeSheet(id, servings) {
     <div class="facts">${r.tags.length ? `<span>${tagText(r)}</span>` : ''}${web ? `<span>From ${web}</span>` : ''}${r.prep_min ? `<span>Prep ${mins(r.prep_min)}</span>` : ''}${r.cook_min ? `<span>Cook ${mins(r.cook_min)}</span>` : ''}${r.total_min ? `<span>Total ${mins(r.total_min)}</span>` : ''}<span>${r.had.length ? `Had ${n(r.had.length, 'time')}, last ${agoText(r.had[0])}` : 'Never had'}</span></div>
     ${r.value ? `<div class="facts2"><button class="fact" data-act="costs"><b>${r.value.rough ? 'About ' : ''}${cash(r.value.per)}</b><span>a serving${r.value.guessed_servings ? ', if it serves 4' : ''}</span><small>See the breakdown</small></button>${r.value.health ? `<button class="fact ${r.value.health.label.toLowerCase()}" data-act="health"><b>${r.value.health.label}</b><span>${esc([...r.value.health.good, ...r.value.health.bad].slice(0, 2).join(', ') || 'nothing stands out')}</span><small>How it’s rated</small></button>` : ''}</div>` : ''}
     ${r.stand_in ? `<div class="ainote">${STAMP}<div class="aitext"><b>AI-generated, not test-cooked</b><p>Claude wrote this one${r.source_url ? ' because the website couldn’t be read. It isn’t the website’s recipe' : ''}. Use your judgment, especially with baking times.</p></div><div class="row-btns">${r.source_url ? `<a class="btn" href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">Open the original</a><button class="btn" data-act="paste-page" data-id="${r.id}">Paste it in</button>` : ''}<button class="btn" data-act="tested" data-id="${r.id}">We made it, it’s good</button></div></div>` : ''}
-    <div class="row-btns" style="margin-bottom:24px"><button class="btn main" data-act="plan-recipe">Plan it</button><button class="btn" data-act="list-recipe">Add to shopping</button><button class="btn" data-act="had">We had this</button></div>
+    ${r.steps.length ? '<button class="btn main wide" style="margin-bottom:10px" data-act="cook">Start cooking</button>' : ''}<div class="row-btns" style="margin-bottom:24px"><button class="btn ${r.steps.length ? '' : 'main'}" data-act="plan-recipe">Plan it</button><button class="btn" data-act="list-recipe">Add to shopping</button><button class="btn" data-act="had">We had this</button></div>
     ${block('Ingredients', '<div id="ing"></div>', ui.serv ? `<span class="stepper"><button class="icon" data-act="serv" data-id="-1" aria-label="Fewer servings">${I.minus}</button><b id="servn"></b><button class="icon" data-act="serv" data-id="1" aria-label="More servings">${I.plus}</button></span>` : '')}
     ${r.steps.length ? block('Steps', `<ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>`) : ''}${r.notes ? block('Notes', `<p style="white-space:pre-wrap">${esc(r.notes)}</p>`) : ''}
     ${'wakeLock' in navigator ? '<div class="list"><label class="sw"><span>Keep the screen on while cooking</span><input type="checkbox" id="wake" role="switch"></label></div>' : ''}`,
     `<button class="icon ${r.favorite ? 'late' : ''}" data-act="fav" aria-pressed="${r.favorite}" aria-label="Favorite">${r.favorite ? I.heart.replace('<svg', '<svg style="fill:currentColor"') : I.heart}</button><button class="icon" data-act="edit-recipe" aria-label="Edit recipe">${I.edit}</button>`);
   drawIng();
 }
+/* ---------- cooking: one big step at a time, with timers ---------- */
+let timers = store.get('timers', []).filter(t => t.until > Date.now() - 36e5), ticking = null, sound = null;
+const leaveCook = () => { ui.cook = null; sheet.classList.remove('cooking'); wake(false); document.body.append($('#timers')); };
+function cookView(r, serv) {
+  const old = store.get('cook', null), at = old?.id === r.id && Date.now() - old.at < 6 * 36e5 ? old : { i: 0, got: [] };
+  openSheet(r.title, '<div id="cook"></div>'); ui.cook = { r, k: serv && r.servings ? serv / r.servings : 1, i: Math.min(at.i, r.steps.length), got: at.got || [] }; sheet.classList.add('cooking'); if ('wakeLock' in navigator) wake(true, true); drawCook(); drawTimers();
+}
+function drawCook() {
+  const { r, k, i, got } = ui.cook, last = r.steps.length, step = r.steps[i - 1], lines = r.ingredients.map(l => /:\s*$/.test(l) ? l : scaleLine(l, k)); store.set('cook', { id: r.id, i, got, at: Date.now() });
+  const uses = step ? usedIn(step, lines) : [], times = step ? findTimes(step) : [];
+  $('#cook').innerHTML = `<div class="cookbar"><i style="width:${i / last * 100}%"></i></div><p class="soft" aria-live="polite">${i ? `Step ${i} of ${last}` : 'Before you start'}</p>
+    <div class="cookbody">${step ? `<p class="bigstep">${esc(step)}</p>${times.length ? `<div class="cooktimes">${times.map(t => `<button class="btn" data-act="timer" data-secs="${t.secs}" data-id="${i}">Start ${esc(clockText(t.secs))}${times.length > 1 || /to|-|–/.test(t.text) ? `<small>${esc(t.text)}</small>` : ''}</button>`).join('')}</div>` : ''}${uses.length ? `<ul class="uses">${uses.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}`
+      : `<h3 class="bighead">Get everything out</h3>${lines.length ? `<div class="gather">${lines.map((l, n) => /:\s*$/.test(l) ? `<h4>${esc(l)}</h4>` : `<label><input type="checkbox" data-got="${n}" ${got.includes(n) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>` : '<p class="soft">This recipe has no ingredients saved.</p>'}`}
+      ${i ? '<form id="timer-form"><label for="tmin">Another timer</label><input id="tmin" name="min" type="number" inputmode="numeric" min="1" max="1440" placeholder="Minutes" required><button class="btn">Start</button></form>' : ''}</div>
+    <div class="cooknav"><button class="btn" data-act="cook-go" data-id="-1" ${i ? '' : 'disabled'}>Back</button><button class="btn main" data-act="${i === last ? 'cook-done' : 'cook-go'}" data-id="1">${i === last ? 'All done' : i ? 'Next step' : 'Start'}</button></div>`;
+  sheetBody.scrollTop = 0;
+}
+// iPhones only allow sound after a tap, so the tap that starts a timer also wakes the speaker.
+const beep = () => { try { if (!sound) return; for (let i = 0; i < 3; i++) { const o = sound.createOscillator(), g = sound.createGain(), t = sound.currentTime + i * .28; o.frequency.value = [784, 988, 1175][i]; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.5, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .26); o.connect(g).connect(sound.destination); o.start(t); o.stop(t + .27); } } catch { /* the timer still shows on screen */ } };
+const saveTimers = () => store.set('timers', timers);
+function startTimer(secs, label) {
+  try { sound ||= new (window.AudioContext || window.webkitAudioContext)(); sound.resume(); } catch { /* no sound on this device */ }
+  const t = { id: uid(), label, until: Date.now() + secs * 1000 }; timers.push(t); saveTimers(); drawTimers(); api('POST', '/timers', { id: t.id, label, until: t.until }).catch(() => {});
+}
+const dropTimer = id => { timers = timers.filter(t => t.id !== id); saveTimers(); drawTimers(); api('POST', `/timers/${id}/stop`, {}).catch(() => {}); };
+function drawTimers() {
+  const box = $('#timers'), now = Date.now(); (ui.cook && sheet.open ? sheet : document.body).append(box); box.hidden = !timers.length; document.body.style.setProperty('--timers', timers.length); clearInterval(ticking); if (!timers.length) { box.replaceChildren(); return; }
+  box.innerHTML = [...timers].sort((a, b) => a.until - b.until).map(t => `<div class="timer ${t.until <= now ? 'rang' : ''}" data-until="${t.until}"><span class="grow"><b></b> ${esc(t.label)}</span><button data-act="timer-x" data-id="${t.id}">${t.until <= now ? 'Stop' : 'Cancel'}</button></div>`).join('');
+  const tick = () => { let ring = false, turned = false; for (const el of box.children) { const left = (+el.dataset.until - Date.now()) / 1000; $('b', el).textContent = left > 0 ? clockText(left) : 'Done!'; if (left <= 0) { ring = true; if (!el.classList.contains('rang')) turned = true; } }
+    if (turned) { for (const t of timers) if (t.until <= Date.now() && !t.told) { t.told = true; if (!document.hidden) api('POST', `/timers/${t.id}/stop`, {}).catch(() => {}); } saveTimers(); return drawTimers(); } if (ring && !document.hidden && Math.floor(Date.now() / 1000) % 2 === 0) beep(); };
+  tick(); if (timers.length) ticking = setInterval(tick, 1000);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (timers.length) drawTimers(); if (ui.cook && 'wakeLock' in navigator) wake(true, true); });
+document.addEventListener('keydown', e => { if (!ui.cook || e.target.matches('input')) return; const b = e.key === 'ArrowRight' ? $('.cooknav .main') : e.key === 'ArrowLeft' ? $('.cooknav .btn') : null; if (b && !b.disabled) b.click(); });
 function costSheet() {
   const v = ui.r.value; openSheet('What it costs', `<p style="margin-bottom:6px"><b>${cash(v.cost)}</b> for ${n(v.servings, 'serving')}, using only the amount each recipe line calls for.</p><p class="soft" style="margin-bottom:16px">Prices are national averages and estimates until you save your own. Tap a line to set what you pay.</p>
     <div class="list">${[...v.lines].sort((a, b) => b.cost - a.cost).map(l => `<button class="li flat" data-act="price" data-name="${esc(l.name)}" data-key="${esc(l.key)}"><span class="grow"><span class="t cap">${esc(l.name)}</span><span class="soft">${l.yours ? 'Your price' : l.known ? 'Estimate' : 'Rough guess'}</span></span><span class="amt">${l.cost < .005 ? 'Pennies' : cash(l.cost)}</span></button>`).join('')}</div>`);
@@ -371,7 +406,7 @@ const nice = q => { const w = Math.floor(q + .02), f = q - w, h = Object.entries
 const tidyLine = l => l.replace(/^(\d+)?\s*(?:and\s+)?\b(\d)\s*\/\s*(\d)\b/, (m, w, a, b) => { const h = Object.entries(FR).find(([, x]) => Math.abs(x - a / b) < .005); return h ? (w || '') + h[0] : m; });
 const scaleLine = (l, k) => k === 1 ? tidyLine(l) : l.replace(/^((?:\d+\s+)?\d+\s*\/\s*\d+|\d*\s?[½⅓⅔¼¾⅛⅜⅝⅞]|\d+(?:\.\d+)?)(\s*(?:-|–|to)\s*((?:\d+\s+)?\d+\s*\/\s*\d+|\d*\s?[½⅓⅔¼¾⅛⅜⅝⅞]|\d+(?:\.\d+)?))?(?!%)/, (m, a, _, b) => { const v = s => { const u = s.match(/[½⅓⅔¼¾⅛⅜⅝⅞]/); if (u) return (parseFloat(s) || 0) + FR[u[0]]; return s.trim().split(/\s+(?=\d+\s*\/)/).reduce((t, p) => { const [x, y] = p.split('/'); return t + (y ? x / y : +x); }, 0); }; return nice(v(a) * k) + (b ? ' to ' + nice(v(b) * k) : ''); });
 function drawIng() { const r = ui.r, k = r.servings && ui.serv ? ui.serv / r.servings : 1; $('#ing').innerHTML = r.ingredients.length ? `<ul class="ing">${r.ingredients.map(l => /:\s*$/.test(l) ? `<li class="hd">${esc(l)}</li>` : `<li>${esc(scaleLine(l, k))}</li>`).join('')}</ul>` : r.source_url ? `<p style="margin-bottom:6px"><b>${esc(r.import_error || 'This website couldn’t be read.')}</b></p><p class="soft" style="margin-bottom:14px">You can still bring it in. Open the page, copy all of it, and paste it here. HomeChore picks out the ingredients and steps.</p><div class="row-btns"><a class="btn main" href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">1. Open the page</a><button class="btn main" data-act="paste-page" data-id="${r.id}">2. Paste it</button></div><button class="btn wide" style="margin-top:10px" data-act="retry-recipes" data-id="${r.id}">Try reading it again</button>` : '<p class="soft">No ingredients saved. Edit the recipe to add them.</p>'; if ($('#servn')) $('#servn').textContent = n(ui.serv, 'serving'); }
-let lock = null; async function wake(v) { try { if (v) lock = await navigator.wakeLock.request('screen'); else { await lock?.release(); lock = null; } } catch { if (v) toast('This device wouldn’t keep the screen on.'); } }
+let lock = null; async function wake(v, auto) { try { if (v) lock = await navigator.wakeLock.request('screen'); else { await lock?.release(); lock = null; } } catch { if (v && !auto) toast('This device wouldn’t keep the screen on.'); } }
 
 const newRecipeSheet = () => openSheet('Add a recipe', `<form id="import-form"><label class="f">Link to a recipe<input name="url" type="url" inputmode="url" required placeholder="https://" autocomplete="off" autocapitalize="off"><small>Works with most recipe websites.</small></label><p class="err" role="alert"></p><button class="btn main wide">Import recipe</button></form><p class="soft" style="text-align:center;margin:18px 0 10px">or</p><div class="row-btns"><button class="btn" data-act="new-snack">Add a snack</button><button class="btn" data-act="paste-page">Paste a page</button></div><div class="row-btns" style="margin-top:10px"><button class="btn" data-act="list-import">Paste a list of links</button><button class="btn" data-act="blank-recipe">Write it in yourself</button></div><button class="btn wide" style="margin-top:10px" data-act="sender">Send recipes from any website</button>`);
 // A new recipe started from a day on the plan. Saving it also puts it on that day.
@@ -560,6 +595,9 @@ const A = {
   async thawed(e) { await act('POST', '/plan/thawed', { ids: e.dataset.ids.split(' ') }, 'Nice, it’s thawing'); },
   'add-ing': () => $('.amt', addIng()).focus(), 'del-ing': e => { const row = e.closest('.ing'); if ($$('.ing').length > 1) row.remove(); else $$('input', row).forEach(i => { i.value = ''; }); },
   unit(e) { const a = $('.amt', e.closest('.ing')), u = e.dataset.id; a.value = u === 'As needed' ? u : withUnit(a.value, u); if (u === 'As needed') $('.what', e.closest('.ing')).focus(); },
+  cook: () => cookView(ui.r, ui.serv), 'cook-go'(e) { ui.cook.i = Math.max(0, Math.min(ui.cook.r.steps.length, ui.cook.i + +e.dataset.id)); drawCook(); },
+  'cook-done'() { const r = ui.cook.r; store.set('cook', null); closeSheet(); ui.r = r; S.plan.some(p => p.recipe_id === r.id && p.date === S.today) ? toast('Enjoy your meal!') : toast('Enjoy your meal!', 'We had this', () => A.had()); },
+  timer: e => startTimer(+e.dataset.secs, `${ui.cook.r.title}, step ${e.dataset.id}`), 'timer-x': e => dropTimer(e.dataset.id),
   'paste-week': pasteWeek, pack: packSheet, async 'pack-skip'() { if (await act('POST', '/chores/pack', { skip: true })) closeSheet(); },
   examples: () => act('POST', '/chores/examples', {}, 'Examples added'), async 'clear-examples'(e) { if (twice(e, 'Tap again to clear')) act('POST', '/chores/examples/clear', {}, 'Examples cleared'); },
   photo: e => photoSheet(e.dataset.kind), async 'no-photo'(e) { const k = e.dataset.kind; if (await act('PATCH', k === 'house' ? '/settings' : '/members/' + k, k === 'house' ? { house_data: '' } : { photo_data: '' }, 'Photo removed')) settingsSheet(); },
@@ -637,6 +675,7 @@ const F = {
     recipeForm(r.recipe, r.recipe.found ? '' : 'That page doesn’t share its recipe in a form HomeChore can read. The link is saved here, so you can paste in the ingredients and steps.'); return false;
   },
   async 'kroger-form'(f, v) { storesSheet((await api('POST', '/kroger/connect', v, 30000)).stores); }, async 'price-form'(f, v) { await api('POST', '/prices', { ...v, amount: v.amount || '1', name: f.dataset.name }); return v.price ? 'Price saved' : 'Back to the estimate'; },
+  async 'timer-form'(f, v) { const m = Number(v.min); if (m > 0) startTimer(m * 60, `${ui.cook.r.title}, step ${ui.cook.i}`); f.reset(); hideKeyboard(); },
   async 'paste-week'(f, v) { weekSheet(await api('POST', '/plan/parse', { text: v.text })); },
   async 'week-form'(f, v) { const meals = [...f.querySelectorAll('[data-meal]')].map(x => ({ date: ui.pasted.days[x.dataset.day].date, meal: x.dataset.meal, title: x.value.trim() })).filter(x => x.title), r = await api('POST', '/plan/paste', { meals, replace: !!v.replace }); return `Added ${n(r.added, 'meal')}${r.kept ? `, kept ${r.kept} already planned` : ''}`; },
   async 'pack-form'(f, v) { const r = await api('POST', '/chores/pack', v); return `Added ${n(r.added, 'chore')}`; },
@@ -668,6 +707,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'wake') wake(t.checked);
   if (t.id === 'crop-file' && t.files[0]) loadCrop(t.files[0]).catch(() => { $('#photo-form .err').textContent = 'That photo couldn’t be read. Try another one.'; });
   if (t.id === 'pic' && t.files[0]) try { ui.photo = await shrink(t.files[0]); const p = $('#photo'); p.src = ui.photo; p.hidden = false; } catch { toast('That photo couldn’t be read. Try another one.'); }
+  if (t.dataset.got && ui.cook) { const g = +t.dataset.got; ui.cook.got = t.checked ? [...ui.cook.got, g] : ui.cook.got.filter(x => x !== g); store.set('cook', { id: ui.cook.r.id, i: ui.cook.i, got: ui.cook.got, at: Date.now() }); }
   if (t.dataset.thaw) act('PATCH', '/plan/' + t.dataset.thaw, { thaw: t.checked }, t.checked ? 'Freezer reminder on' : 'Freezer reminder off');
   if (t.dataset.notify) act('PATCH', '/members/' + me, { notify: { [t.dataset.notify]: t.checked } });
   if (t.dataset.set && t.value) act('PATCH', '/settings', { [t.dataset.set]: t.value }, 'Saved');
@@ -685,3 +725,4 @@ if (S && !S.members) S = null;
 route(); listen(); refresh();
 // Coming back to the app starts on your own chores again.
 document.addEventListener('visibilitychange', () => { if (document.hidden && Object.keys(ui.whose).length) { ui.whose = {}; if (['today', 'chores'].includes(ui.tab)) render(); } });
+drawTimers();
