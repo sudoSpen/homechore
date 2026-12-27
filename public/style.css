@@ -233,3 +233,6 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 
 #when{margin-bottom:20px}#when .picks{display:grid;grid-template-columns:repeat(3,1fr)}#when .picks span{padding:0 6px}
 #toast .two-up{flex-wrap:wrap;gap:2px 8px;padding-block:10px}
+
+/* Recipes written by AI */
+.tag.ai{background:#e4d9ff;color:#3f2382}.ainote{background:#e4d9ff;color:#2d1a5e;border-radius:20px;padding:14px 16px;margin-bottom:18px;font-size:15px}.ainote b{font:700 18px/1.2 var(--head)}.ainote p{margin:4px 0 12px}.ainote .btn{background:#fff;color:#3f2382;font-size:15px;min-height:44px;flex:1 1 130px}

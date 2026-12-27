@@ -74,7 +74,7 @@ function state() {
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(c => ({ ...chore(c), last_done: latest(c.id)?.done_on || null })),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
-    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
     plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
   };
@@ -199,7 +199,9 @@ function recipeFields(b, old) {
   if (has(b, 'notes')) o.notes = long(b.notes);
   if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
   if (has(b, 'tags')) o.tags = S(cleanTags(b.tags)); else if (!old) o.tags = S(guessTags(o.title));
-  if (o.ingredients && o.ingredients !== '[]' && o.ingredients !== old?.ingredients) { o.import_error = ''; if (old?.stand_in) o.stand_in = 0; }
+  if (o.ingredients && o.ingredients !== '[]' && o.ingredients !== old?.ingredients) { o.import_error = ''; }
+  // Written by AI stays marked through edits, until the original replaces it or someone cooks it and says it's good.
+  if (old?.stand_in && (b.from_page || b.tested)) { o.stand_in = 0; o.import_error = ''; }
   if (has(b, 'favorite')) o.favorite = b.favorite ? 1 : 0;
   return o;
 }
@@ -236,7 +238,7 @@ async function importOne({ id, title, tags, url }) {
   const image = r?.image_url ? await imageFrom({ image_url: r.image_url }) : '';
   if (id) { // another try at one that only had its link
     const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || (old.ingredients !== '[]' && !old.stand_in)) return; if (!r?.found) return void run('UPDATE recipes SET import_error=? WHERE id=?', why, id);
-    const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {} }, old); if (old.steps === '[]' || old.stand_in) o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
+    const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {}, from_page: true }, old); if (old.steps === '[]' || old.stand_in) o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
     for (const k of ['servings', 'prep_min', 'cook_min', 'total_min']) if ((!old[k] || old.stand_in) && r[k]) o[k] = int(r[k], 1, 9999); return update('recipes', id, o);
   }
   const name = title || r?.title || fromLink(url), o = recipeFields({ ...(r || {}), title: name, source_url: url, tags: tags || r?.tags || guessTags(name) }); insert('recipes', { id: uid(), created_at: Date.now(), ...o, image, import_error: why });
@@ -269,7 +271,7 @@ function loadStarters() {
   if (process.env.STARTER_RECIPES === '0' || !activeMembers().length) return;
   if (setting('starter_snacks') !== 2) tx(() => {
     if (setting('starter_snacks')) for (const t of OLD_SNACKS) run("DELETE FROM recipes WHERE title=? AND source_url='' AND favorite=0 AND tags='[\"snack\"]' AND id NOT IN (SELECT recipe_id FROM plan WHERE recipe_id IS NOT NULL)", t);
-    setSetting('starter_snacks', 2); for (const r of SNACKS) if (!get('SELECT id FROM recipes WHERE title=? COLLATE NOCASE', r.title)) insert('recipes', { id: uid(), created_at: Date.now(), ...recipeFields({ ...r, tags: ['snack'] }) }); });
+    setSetting('starter_snacks', 2); for (const r of SNACKS) if (!get('SELECT id FROM recipes WHERE title=? COLLATE NOCASE', r.title)) insert('recipes', { id: uid(), created_at: Date.now(), ...recipeFields({ ...r, tags: ['snack'] }), stand_in: r.ingredients ? 1 : 0 }); });
   if (starting || setting('starters_loaded')) return;
   const have = new Set(all("SELECT source_url FROM recipes WHERE source_url<>''").map(r => sameUrl(r.source_url))), list = STARTERS.filter(([, , u]) => !have.has(sameUrl(u))).map(([title, tags, url]) => ({ title, tags, url }));
   if (!list.length) return setSetting('starters_loaded', true); starting = true; enqueue(list);
@@ -576,6 +578,7 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+if (setting('ai_marked') !== 1) { run("UPDATE recipes SET stand_in=1 WHERE title='Apple Slices and Peanut Butter' COLLATE NOCASE AND source_url=''"); setSetting('ai_marked', 1); }
 firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);
 server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });

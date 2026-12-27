@@ -152,3 +152,8 @@ test('a pasted page completes a link-only recipe', async () => {
   const page = 'Ingredients\n2 cups flour\n1 cup sugar\nDirections\nBake until golden brown.'; const p = await api('POST', '/recipes/parse', { id: b.id, text: page }); assert.equal(p.recipe.title, 'Blocked Bake'); await api('PATCH', '/recipes/' + b.id, { ...p.recipe, tags: undefined });
   const d = await api('GET', '/recipes/' + b.id); assert.deepEqual([d.ingredients.length, d.steps.length, d.import_error], [2, 1, '']); assert.equal((await api('POST', '/recipes/parse', { url: u + '/no', text: page })).duplicate.id, b.id); await api('POST', '/recipes/parse', { text: 'hello' }, 422); site.close();
 });
+test('AI recipes stay marked until replaced or cooked', async () => {
+  const { run } = await import('../src/db.js'), mk = async t => { const { id } = await api('POST', '/recipes', { title: t, ingredients: '1 cup rice' }); run('UPDATE recipes SET stand_in=1 WHERE id=?', id); return id; }, marked = async id => (await st()).recipes.find(r => r.id === id).stand_in;
+  const a = await mk('Ai One'), b = await mk('Ai Two'); assert.equal(await marked(a), true); await api('PATCH', '/recipes/' + a, { ingredients: '2 cups rice' }); assert.equal(await marked(a), true, 'edits keep the label');
+  await api('PATCH', '/recipes/' + a, { ingredients: '3 cups rice', from_page: true }); assert.equal(await marked(a), false); await api('PATCH', '/recipes/' + b, { tested: true }); assert.equal(await marked(b), false);
+});
