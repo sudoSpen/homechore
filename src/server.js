@@ -76,7 +76,7 @@ function state() {
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()),
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
-    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore).map(c => ({ ...c, ...(c.mode === 'each' ? { did: did(c) } : {}), last_done: latest(c.id)?.done_on || c.done_before || null })),
+    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore).map(c => ({ ...c, last_done: latest(c.id)?.done_on || c.done_before || null })),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     chore_pack: (l => l.length ? { count: l.length, who: setting('chore_people', null), ...Object.fromEntries(['A', 'B'].map(p => [p.toLowerCase(), [...new Set(l.filter(c => c[7] === p).map(c => c[0].replace(/^\{.\} /, '')))]])) } : null)(packLeft()),
@@ -189,7 +189,7 @@ function choreFields(b, old) {
   if (has(b, 'repeat_every')) o.repeat_every = int(b.repeat_every, 1, { monthly: 31, weeks: 52, months: 36 }[type] || 365);
   if (has(b, 'repeat_days')) o.repeat_days = S([...new Set(b.repeat_days)].map(Number).filter(d => d >= 0 && d < 7).sort());
   if (['weekdays', 'weeks'].includes(type) && !J(o.repeat_days ?? old?.repeat_days ?? '[]').length) throw new Bad('Pick at least one day of the week.');
-  if (has(b, 'mode')) o.mode = ['rotate', 'fixed', 'each'].includes(b.mode) ? b.mode : 'anyone'; // anyone: whoever gets there first. each: not done until everyone in it has.
+  if (has(b, 'mode')) o.mode = ['rotate', 'fixed', 'each'].includes(b.mode) ? b.mode : 'anyone'; // anyone: whoever gets there first. each: done together, so one check-off counts for everyone in it.
   if (has(b, 'rotation')) o.rotation = S([...new Set(b.rotation)].filter(id => get('SELECT id FROM members WHERE id=? AND active=1', id)));
   if ((o.mode ?? old?.mode) === 'fixed') { const who = b.turn ?? old?.turn; if (!get('SELECT id FROM members WHERE id=? AND active=1', String(who || ''))) throw new Bad('Pick who does it.'); o.turn = who; }
   else if ((o.mode ?? old?.mode) === 'rotate') {
@@ -198,7 +198,7 @@ function choreFields(b, old) {
     const turn = b.turn ?? old?.turn; o.turn = r.includes(turn) ? turn : r[0];
   } else if ((o.mode ?? old?.mode) === 'each') {
     o.turn = null; if (!J(o.rotation ?? old?.rotation ?? '[]').length) o.rotation = S(activeMembers().map(m => m.id));
-    if (J(o.rotation ?? old.rotation).length < 2) throw new Bad('That needs at least two people.'); if (old && old.mode !== 'each') o.round = old.round + 1;
+    if (J(o.rotation ?? old.rotation).length < 2) throw new Bad('That needs at least two people.'); if (old && old.mode !== 'each') o.round = old.round + 1; // entries from before stay on their own
   } else o.turn = null;
   if (has(b, 'next_due')) o.next_due = b.next_due ? day(b.next_due) : null;
   if (type === 'asneeded') o.next_due = null; // always there, never due
@@ -207,33 +207,18 @@ function choreFields(b, old) {
 }
 const latest = id => get('SELECT * FROM completions WHERE chore_id=? AND removed_at IS NULL ORDER BY done_on DESC, logged_at DESC, rowid DESC LIMIT 1', id);
 const afterDone = (c, memberId, doneOn, dueBefore, turnBefore) => ({ next_due: nextDue(c, doneOn, dueBefore), turn: nextTurn(c, memberId, turnBefore), archived: c.repeat_type === 'none' ? 1 : 0 });
-// Who has done their part this time around, for a chore that everyone does.
-const did = c => { const done = new Set(all('SELECT DISTINCT member_id FROM completions WHERE chore_id=? AND round=? AND removed_at IS NULL', c.id, c.round).map(r => r.member_id)); return c.rotation.filter(m => done.has(m)); };
-const allDid = (c, round) => c.rotation.length > 0 && did({ ...c, round }).length === c.rotation.length;
-// Moves an "each" chore on once the last person is done, dated from whoever finished last.
-function advance(c, due = c.next_due, round = c.round) {
-  const on = get('SELECT MAX(done_on) d FROM completions WHERE chore_id=? AND round=? AND removed_at IS NULL', c.id, round).d || today();
-  update('chores', c.id, { ...afterDone(c, null, on, due, null), round: round + 1 });
-}
-// After fixing or taking back an entry: this round may now be finished, or the last one may need opening up again.
-function resettle(c, k, wasDone) {
-  if (k.round === c.round) { if (allDid(c, c.round)) advance(c); return; }
-  if (k.round !== c.round - 1 || !wasDone || did(c).length) return;
-  if (allDid(c, k.round)) advance(c, k.due_before, k.round); else update('chores', c.id, { next_due: k.due_before, round: k.round, archived: 0 });
-}
 function complete(id, b, actor) {
   const c = chore(row('chores', id)); if (c.deleted) throw new Bad('That chore was deleted.', 404);
   const who = member(b.member_id || actor), on = b.done_on ? day(b.done_on) : today();
   if (on > today()) throw new Bad("You can't log a chore for a future day.");
   if (c.archived) throw new Bad('That chore is already done.', 409);
-  if (c.mode === 'each') { if (!c.rotation.includes(who.id)) throw new Bad(`${who.name} isn’t on that chore.`); if (did(c).includes(who.id)) throw new Bad(`${who.name} already did that one.`, 409); }
-  const last = latest(id), cid = uid();
+  const last = latest(id), cid = uid(), us = c.mode === 'each' ? [who.id, ...c.rotation.filter(m => m !== who.id)].filter(m => c.rotation.includes(m)) : [who.id];
   tx(() => {
-    insert('completions', { id: cid, chore_id: id, title: c.title, member_id: who.id, done_on: on, points: c.points, logged_by: actor || who.id, logged_at: Date.now(), due_before: c.next_due, turn_before: c.turn, round: c.mode === 'each' ? c.round : null });
-    if (c.mode === 'each') { if (allDid(c, c.round)) advance(c); }
-    else if (!last || on >= last.done_on) update('chores', id, afterDone(c, who.id, on, c.next_due, c.turn));
+    us.forEach((m, n) => insert('completions', { id: n ? uid() : cid, chore_id: id, title: c.title, member_id: m, done_on: on, points: c.points, logged_by: actor || who.id, logged_at: Date.now(), due_before: c.next_due, turn_before: c.turn, round: c.mode === 'each' ? c.round : null }));
+    if (!last || on >= last.done_on) update('chores', id, afterDone(c, who.id, on, c.next_due, c.turn));
+    if (c.mode === 'each') update('chores', id, { round: c.round + 1 });
   });
-  notifyOthers(actor || who.id, 'done', { title: 'Chore done', body: who.id === (actor || who.id) ? `${who.name} finished “${c.title}”` : `“${c.title}” was logged for ${who.name}`, url: '/#chores', tag: 'done-' + cid });
+  notifyOthers(actor || who.id, 'done', { title: 'Chore done', body: us.length > 1 ? `“${c.title}” is done, counted for ${us.length === 2 ? 'both of you' : 'everyone on it'}` : who.id === (actor || who.id) ? `${who.name} finished “${c.title}”` : `“${c.title}” was logged for ${who.name}`, url: '/#chores', tag: 'done-' + cid });
   return { id: cid };
 }
 
@@ -417,10 +402,7 @@ on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {};
 on('DELETE', '/members/:id', ({ id }) => tx(() => {
   member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
   update('members', id, { active: 0 }); run("UPDATE chores SET mode='anyone', turn=NULL WHERE mode='fixed' AND turn=?", id); run('DELETE FROM push_subs WHERE member_id=?', id);
-  for (const c of all("SELECT * FROM chores WHERE mode='each' AND deleted=0").map(chore)) if (c.rotation.includes(id)) {
-    const rot = c.rotation.filter(x => x !== id); if (rot.length < 2) { const left = did(c).includes(rot[0]); update('chores', c.id, { rotation: '[]', mode: 'anyone', turn: null }); if (left) update('chores', c.id, afterDone({ ...c, mode: 'anyone' }, null, today(), c.next_due, null)); continue; }
-    update('chores', c.id, { rotation: S(rot) }); if (allDid({ ...c, rotation: rot }, c.round)) advance({ ...c, rotation: rot });
-  }
+  for (const c of all("SELECT * FROM chores WHERE mode='each' AND deleted=0").map(chore)) if (c.rotation.includes(id)) { const rot = c.rotation.filter(x => x !== id); update('chores', c.id, rot.length > 1 ? { rotation: S(rot) } : { rotation: '[]', mode: 'anyone' }); }
   for (const c of all("SELECT * FROM chores WHERE mode='rotate' AND deleted=0").map(chore)) if (c.rotation.includes(id)) {
     const turn = c.turn === id ? nextTurn(c, id, id) : c.turn, rot = c.rotation.filter(x => x !== id);
     update('chores', c.id, rot.length > 1 ? { rotation: S(rot), turn } : { rotation: '[]', mode: 'anyone', turn: null });
@@ -512,12 +494,12 @@ on('POST', '/chores/pack', ({ b }) => tx(() => {
 }));
 on('POST', '/chores/examples', () => { if (get('SELECT id FROM chores WHERE example=1 AND deleted=0')) throw new Bad('The examples are already on your list.', 409); addExamples(); });
 on('POST', '/chores/examples/clear', () => tx(() => { run('DELETE FROM completions WHERE chore_id IN (SELECT id FROM chores WHERE example=1)'); run('DELETE FROM chores WHERE example=1'); }));
-on('PATCH', '/chores/:id', ({ b, id }) => tx(() => { update('chores', id, choreFields(b, row('chores', id))); const c = chore(row('chores', id)); if (c.mode === 'each' && allDid(c, c.round)) advance(c); }));
+on('PATCH', '/chores/:id', ({ b, id }) => { update('chores', id, choreFields(b, row('chores', id))); });
 on('DELETE', '/chores/:id', ({ id }) => { row('chores', id); update('chores', id, { deleted: 1 }); });
 on('POST', '/chores/:id/complete', ({ b, id, actor }) => complete(id, b, actor));
 on('POST', '/chores/:id/skip', ({ id }) => {
   const c = chore(row('chores', id)); if (['none', 'asneeded'].includes(c.repeat_type)) throw new Bad('This chore has no due date to skip.');
-  update('chores', id, { next_due: nextDue(c, maxToday(c.next_due), c.next_due), round: c.round + 1 });
+  update('chores', id, { next_due: nextDue(c, maxToday(c.next_due), c.next_due) });
 });
 const maxToday = d => d && d > today() ? d : today();
 on('GET', '/completions', ({ q }) => {
@@ -525,22 +507,29 @@ on('GET', '/completions', ({ q }) => {
   const days = all('SELECT DISTINCT done_on d FROM completions WHERE done_on<? ORDER BY d DESC LIMIT 14', before).map(r => r.d);
   return { rows: days.length ? all('SELECT * FROM completions WHERE done_on<? AND done_on>=? ORDER BY done_on DESC, logged_at DESC', before, days.at(-1)) : [], next: days.length === 14 ? days.at(-1) : null };
 });
+// Everyone logged by the same check-off of a chore done together.
+const teammates = k => k.round == null ? [] : all('SELECT * FROM completions WHERE chore_id=? AND round=? AND removed_at IS NULL', k.chore_id, k.round);
 on('PATCH', '/completions/:id', ({ b, id, actor }) => tx(() => {
   const k = row('completions', id); if (k.removed_at) throw new Bad('That entry was already removed.', 409);
-  const wasLast = latest(k.chore_id)?.id === id, o = { edited_by: actor || null, edited_at: Date.now() }, c0 = chore(row('chores', k.chore_id)), wasDone = k.round != null && allDid(c0, k.round);
+  const wasLast = latest(k.chore_id)?.id === id, o = { edited_by: actor || null, edited_at: Date.now() }, team = teammates(k), wasNewest = team.length && team.some(x => x.id === latest(k.chore_id)?.id);
   if (has(b, 'member_id')) o.member_id = member(b.member_id).id;
   if (has(b, 'done_on')) { o.done_on = day(b.done_on); if (o.done_on > today()) throw new Bad("You can't log a chore for a future day."); }
   if (has(b, 'points')) o.points = int(b.points, 0, 100, k.points);
   update('completions', id, o);
-  if (k.round != null && c0.mode === 'each') return resettle(c0, k, wasDone);
+  if (team.length) { // a new day applies to everyone who did it together; a new name or points only to this entry
+    if (o.done_on && o.done_on !== k.done_on) { for (const x of team) update('completions', x.id, { done_on: o.done_on }); const c = chore(row('chores', k.chore_id)); if (wasNewest && team.some(x => x.id === latest(c.id)?.id)) update('chores', c.id, { next_due: nextDue(c, o.done_on, k.due_before) }); }
+    return;
+  }
   const c = chore(row('chores', k.chore_id)), n = { ...k, ...o };
   if (wasLast && latest(k.chore_id).id === id && (n.member_id !== k.member_id || n.done_on !== k.done_on)) update('chores', c.id, afterDone(c, n.member_id, n.done_on, k.due_before, k.turn_before));
 }));
-on('DELETE', '/completions/:id', ({ id, actor }) => tx(() => {
+on('DELETE', '/completions/:id', ({ b, id, actor }) => tx(() => {
   const k = row('completions', id); if (k.removed_at) return;
-  const wasLast = latest(k.chore_id)?.id === id, c0 = chore(row('chores', k.chore_id)), wasDone = k.round != null && allDid(c0, k.round);
+  const wasLast = latest(k.chore_id)?.id === id, team = teammates(k), wasNewest = team.some(x => x.id === latest(k.chore_id)?.id);
+  if (b?.together) for (const x of team) update('completions', x.id, { removed_by: actor || null, removed_at: Date.now() });
   update('completions', id, { removed_by: actor || null, removed_at: Date.now() });
-  if (k.round != null && c0.mode === 'each') return resettle(c0, k, wasDone);
+  // Done together: the chore only comes back once nobody is left on it. Taking one person off just takes back their credit.
+  if (team.length) { if (wasNewest && !teammates(k).length) update('chores', k.chore_id, { next_due: k.due_before, archived: 0 }); return; }
   // Taking back the newest entry puts the chore back exactly as it was.
   if (wasLast) { const c = chore(row('chores', k.chore_id)); update('chores', c.id, { next_due: k.due_before, turn: c.mode === 'rotate' ? (c.rotation.includes(k.turn_before) ? k.turn_before : c.turn) : c.mode === 'fixed' ? c.turn : null, archived: 0 }); }
 }));
@@ -710,7 +699,7 @@ export function tick(now = new Date()) {
     setSetting('reminded_on', t);
     const due = all('SELECT * FROM chores WHERE deleted=0 AND archived=0 AND next_due<=? ORDER BY next_due', t).map(chore);
     for (const m of activeMembers()) {
-      const mine = due.filter(x => x.mode === 'each' ? x.rotation.includes(m.id) && !did(x).includes(m.id) : !x.turn || x.turn === m.id); if (!mine.length) continue;
+      const mine = due.filter(x => x.mode === 'each' ? x.rotation.includes(m.id) : !x.turn || x.turn === m.id); if (!mine.length) continue;
       notify(m.id, 'due', { title: mine.length === 1 ? 'Chore due today' : `${mine.length} chores due today`, body: mine.slice(0, 4).map(x => x.title).join(', ') + (mine.length > 4 ? ` and ${mine.length - 4} more` : ''), url: '/#chores', tag: 'due' });
     }
   }
@@ -728,6 +717,16 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+// For one version, these waited for each person separately. Any that were part way through now count as done together.
+if (setting('done_together') !== 1) tx(() => {
+  for (const c of all("SELECT * FROM chores WHERE mode='each' AND deleted=0 AND archived=0").map(chore)) {
+    const k = get('SELECT * FROM completions WHERE chore_id=? AND round=? AND removed_at IS NULL ORDER BY done_on DESC LIMIT 1', c.id, c.round); if (!k) continue;
+    const have = new Set(all('SELECT member_id FROM completions WHERE chore_id=? AND round=? AND removed_at IS NULL', c.id, c.round).map(x => x.member_id));
+    for (const m of c.rotation) if (!have.has(m)) insert('completions', { id: uid(), chore_id: c.id, title: k.title, member_id: m, done_on: k.done_on, points: k.points, logged_by: k.logged_by, logged_at: Date.now(), due_before: k.due_before, round: c.round });
+    update('chores', c.id, { ...afterDone(c, null, k.done_on, c.next_due, null), round: c.round + 1 });
+  }
+  setSetting('done_together', 1);
+});
 // Sauces saved before there was a category for them. Only ones still marked as a plain full meal are moved.
 if (setting('sauce_tag') !== 1) tx(() => {
   for (const r of all('SELECT id,title,tags FROM recipes WHERE deleted=0')) if (['', 'meal'].includes(J(r.tags).join()) && guessTags(r.title).join() === 'sauce') update('recipes', r.id, { tags: S(['sauce']) });
