@@ -430,8 +430,10 @@ on('POST', '/pantry/remove', ({ b }) => { run('DELETE FROM pantry WHERE key=?', 
 on('PUT', '/pantry', ({ b }) => tx(() => { run('DELETE FROM pantry'); for (const n of lines(b.names)) run('INSERT OR IGNORE INTO pantry VALUES(?,?)', keyOf(n), n.slice(0, 80)); }));
 
 on('POST', '/items', ({ b, actor }) => {
-  const p = parseIngredient(need(text(b.text, 160), 'Type something to add.'));
-  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts: p.q == null ? [] : [{ q: p.q, u: p.u }], store_id: b.store_id, actor, optional: !!p.optional });
+  const p = parseIngredient(need(text(b.text, 160), 'Type something to add.')); let amounts = b.amount ? parseAmounts(text(b.amount, 40)) : p.q == null ? [] : [{ q: p.q, u: p.u }];
+  // One, unless an amount was given. Something already on the list with an amount keeps it.
+  if (!amounts.length && !/as needed/i.test(b.text) && !all('SELECT amounts FROM items WHERE key=? AND checked_at IS NULL', keyOf(p.name)).some(i => J(i.amounts).length)) amounts = [{ q: 1, u: '' }];
+  const id = addItem({ id: /^[\w-]{8,64}$/.test(b.id || '') ? b.id : undefined, name: upFirst(p.name), amounts, store_id: b.store_id, actor, optional: !!p.optional });
   listChanged(actor, upFirst(p.name), 'added'); return { id };
 });
 on('POST', '/items/bulk', ({ b, actor }) => {

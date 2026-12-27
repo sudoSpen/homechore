@@ -75,7 +75,7 @@ test('planning shops, changing and removing keep the list right', async () => {
 test('all items covers every store', async () => {
   const every = (await st()).settings.all_store, find = async n => (await st()).items.find(i => low(i.name) === low(n)); assert.equal((await st()).stores[0].name, 'All Items');
   await api('POST', '/items', { text: 'batteries', store_id: every }); assert.equal((await find('Batteries')).store_id, every);
-  const target = (await api('POST', '/stores', { name: 'Target' })).id; await api('POST', '/items', { text: '2 batteries', store_id: target }); const b = await find('Batteries'); assert.deepEqual([b.store_id, b.amount_text, (await st()).items.filter(i => i.key === 'battery').length], [target, '2', 1]);
+  const target = (await api('POST', '/stores', { name: 'Target' })).id; await api('POST', '/items', { text: '2 batteries', store_id: target }); const b = await find('Batteries'); assert.deepEqual([b.store_id, b.amount_text, (await st()).items.filter(i => i.key === 'battery').length], [target, '3', 1]);
   await api('PATCH', '/stores/' + every, { name: 'x' }, 400); await api('DELETE', '/stores/' + every, {}, 400); await api('DELETE', '/stores/' + target, {}); assert.equal((await find('Batteries')).store_id, every);
   await api('PATCH', '/items/' + b.id, { checked: true }); await api('POST', '/items/clear', { store_id: every }); assert.equal(await find('Batteries'), undefined);
 });
@@ -236,4 +236,9 @@ test('optional things are listed with a mark, until something needs them', async
   assert.deepEqual([(await it('zucchini noodles')).optional, (await it('pumpkin seeds')).optional, (await it('radicchio')).optional], [false, true, true]);
   const p2 = (await api('POST', '/plan', { date: addDays(d, 1), meal: 'dinner', recipe_id: b })).id; assert.equal((await it('pumpkin seeds')).optional, false, 'another meal needs it'); await api('DELETE', '/plan/' + p2, {}); assert.equal((await it('pumpkin seeds')).optional, true, 'optional again');
   await api('POST', '/items', { text: 'radicchio' }); assert.equal((await it('radicchio')).optional, false, 'added by hand means wanted'); await api('PATCH', '/items/' + (await it('radicchio')).id, { optional: true }); assert.equal((await it('radicchio')).optional, true);
+});
+test('things added by hand start at one', async () => {
+  const it = async n => (await st()).items.find(i => low(i.name) === n && !i.checked_at), add = (text, more) => api('POST', '/items', { text, ...more }), amt = async n => (await it(n)).amount_text;
+  await add('Parsnips'); assert.equal(await amt('parsnips'), '1'); await add('parsnips'); assert.equal(await amt('parsnips'), '1', 'adding it twice by mistake changes nothing'); await add('2 parsnips'); assert.equal(await amt('parsnips'), '3');
+  await add('Sea bass', { amount: '2 lb' }); assert.equal(await amt('sea bass'), '2 lb'); await add('Capers, as needed'); assert.equal(await amt('capers'), ''); await api('PATCH', '/items/' + (await it('parsnips')).id, { amount_text: '5' }); assert.equal(await amt('parsnips'), '5');
 });

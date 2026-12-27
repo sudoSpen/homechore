@@ -66,7 +66,7 @@ async function flush() {
 function replay() { for (const [m, p, b] of outbox) applyLocal(m, p, b); }
 function applyLocal(m, p, b) {
   const id = p.split('/')[2], i = S.items.find(x => x.id === id);
-  if (m === 'POST' && !S.items.some(x => x.id === b.id)) S.items.push({ id: b.id, name: b.text, amounts: [], amount_text: '', section: 'Other', store_id: b.store_id, sources: [], added_by: me, checked_at: null });
+  if (m === 'POST' && !S.items.some(x => x.id === b.id)) S.items.push({ id: b.id, name: b.text, amounts: [], amount_text: b.amount || (/^\d|as needed/i.test(b.text) ? '' : '1'), section: 'Other', store_id: b.store_id, sources: [], added_by: me, checked_at: null });
   if (m === 'PATCH' && i) { i.checked_at = b.checked ? Date.now() : null; i.checked_by = me; }
 }
 function shop(m, p, b) { outbox.push([m, p, b]); store.set('outbox', outbox); applyLocal(m, p, b); store.set('state', S); render(); refresh(); }
@@ -228,11 +228,22 @@ const V = {
     const inList = id => i => id === every || i.store_id === id, mine = S.items.filter(inList(ui.store)), open = mine.filter(i => !i.checked_at), got = mine.filter(i => i.checked_at).sort((a, b) => b.checked_at - a.checked_at);
     const li = i => `<div class="li ${i.checked_at ? 'bought' : ''}"><button class="check sq ${i.checked_at ? 'on' : ''}" data-act="tick" data-id="${i.id}" role="checkbox" aria-checked="${!!i.checked_at}" aria-label="${esc(i.name)}"><i>${I.check}</i></button><button class="grow" data-act="item" data-id="${i.id}"><span class="t">${esc(i.name)}${i.optional ? ' ' + OPT : ''}${ui.store === every && i.store_id !== every ? ` <b class="tag">${esc(S.stores.find(s => s.id === i.store_id)?.name)}</b>` : ''}</span>${i.sources.length && !i.checked_at ? `<span class="soft">For ${i.sources.map(esc).join(', ')}</span>` : ''}${i.checked_at ? '' : priceLine(i)}</button><button class="amt" data-act="item" data-id="${i.id}" aria-label="Change amount of ${esc(i.name)}">${esc(i.amount_text) || (i.checked_at ? '' : '<i>Amount</i>')}</button></div>`;
     return top('Shopping') + `<div class="chips" role="group" aria-label="Store">${S.stores.map(s => { const c = S.items.filter(i => inList(s.id)(i) && !i.checked_at).length; return `<button class="chip" data-act="store" data-id="${s.id}" aria-pressed="${s.id === ui.store}">${esc(s.name)}${c ? ` (${c})` : ''}</button>`; }).join('')}<button class="chip" data-act="new-store">Add store</button></div>` +
-      `<form class="add" id="quick" style="display:flex"><input id="qi" name="text" placeholder="Add an item, like 2 lb chicken" aria-label="Add an item" autocomplete="off" enterkeyhint="done" maxlength="160"><button class="btn main" aria-label="Add">${I.plus}</button></form><div id="again">${againHtml($('#qi')?.value || '')}</div>${sum(open)}` +
+      `<form class="add" id="quick" style="display:flex"><input id="qi" name="text" placeholder="Add an item, like 2 lb chicken" aria-label="Add an item" autocomplete="off" enterkeyhint="done" maxlength="160"><button class="btn main" aria-label="Add items">${I.plus}</button></form><div id="again">${againHtml($('#qi')?.value || '')}</div>${sum(open)}` +
       (open.length ? `<div class="cols">${S.sections.map(sec => [sec, open.filter(i => i.section === sec)]).filter(([, l]) => l.length).map(([sec, l]) => block(esc(secName(sec)), `<div class="list">${l.map(li).join('')}</div>`)).join('')}</div>` : `<div class="empty-note"><h2>${got.length ? 'All done here' : 'Nothing on this list'}</h2><p>${got.length ? 'Clear the bought items when you’re home.' : 'Type an item above, or plan a meal and its ingredients show up here.'}</p></div>`) +
       (got.length ? block('In the cart', `<div class="list">${got.map(li).join('')}</div><button class="btn wide" style="margin-top:10px" data-act="clear">Clear ${n(got.length, 'bought item')}</button><p class="soft" style="margin-top:8px;text-align:center">These clear themselves after 12 hours.</p>`) : '');
   }
 };
+// The plus button: something new on top, everything bought before underneath. It stays open so several can go on at once.
+const addSheet = () => {
+  openSheet('Add to the list', `<form id="add-form"><label class="f">Item<input id="aq" name="name" maxlength="120" placeholder="Search or type something new" autocomplete="off" enterkeyhint="done"></label><div class="f" role="group" aria-label="Amount">Amount<div class="addamt"><div class="step mini"><button type="button" data-act="bump" data-id="-1" aria-label="One less">${I.minus}</button><input name="qty" type="number" inputmode="decimal" min="0" max="999" step="any" value="1" aria-label="Amount"><button type="button" data-act="bump" data-id="1" aria-label="One more">${I.plus}</button></div><select name="unit" aria-label="Unit">${options(UNITS.map(u => [u, u || 'No unit']), '')}</select></div></div><p class="err" role="alert"></p><button class="btn main wide">Add to the list</button></form><div id="past"></div>`);
+  ui.sheet = { add: 1 }; drawPast();
+};
+function drawPast() {
+  const box = $('#past'); if (!box) return; const t = $('#aq').value.trim().toLowerCase(), every = S.settings.all_store, open = new Map(S.items.filter(i => !i.checked_at).map(i => [i.key || i.name.toLowerCase(), i]));
+  const hits = (S.known || []).filter(k => t ? k.name.toLowerCase().includes(t) : k.times > 0).slice(0, t ? 20 : 80), shop = id => id !== every && S.stores.find(s => s.id === id)?.name;
+  box.innerHTML = hits.length ? `<h3 style="margin:26px 2px 10px">${t ? 'You’ve had these before' : 'Bought before'}</h3><div class="list">${hits.map(k => { const i = open.get(k.key) || open.get(k.name.toLowerCase()), plain = i && !i.sources.length && i.amounts.length === 1 && !i.amounts[0].u;
+    return `<div class="li flat"><span class="grow"><span class="t">${esc(k.name)}</span>${i ? `<span class="soft">On the list${plain ? '' : i.amount_text ? `, ${esc(i.amount_text)}` : ''}</span>` : shop(k.store_id) ? `<span class="soft">${esc(shop(k.store_id))}</span>` : ''}</span>${plain ? `<span class="step mini"><button type="button" data-act="past-n" data-id="${i.id}" data-n="${i.amounts[0].q - 1}" aria-label="One less ${esc(k.name)}">${I.minus}</button><b>${esc(i.amount_text)}</b><button type="button" data-act="past-n" data-id="${i.id}" data-n="${i.amounts[0].q + 1}" aria-label="One more ${esc(k.name)}">${I.plus}</button></span>` : i ? `<span class="soft" aria-hidden="true">${I2('check')}</span>` : `<button type="button" class="btn" data-act="past" data-id="${esc(k.key)}" aria-label="Add ${esc(k.name)}">Add</button>`}</div>`; }).join('')}</div>` : t ? '' : '<p class="soft" style="margin-top:22px">Things you buy show up here, ready to add again.</p>';
+}
 // Things you've bought before: matches while typing, regulars when the box is empty.
 function againHtml(q) {
   const t = q.trim().toLowerCase().replace(/^[\d\s./½¼¾]+/, ''), on = new Set(S.items.filter(i => !i.checked_at).map(i => i.key)), every = S.settings.all_store, shop = id => S.stores.find(s => s.id === id && id !== every)?.name;
@@ -244,6 +255,7 @@ function I2(k, st = '') { return I[k].replace('<svg', `<svg width="20" height="2
 
 const hello = due => { const mine = due.filter(c => !c.turn || c.turn === me).length; return mine ? `${n(mine, 'chore')} waiting for you` : S.done_today.length ? 'Look at this place shine' : 'Nothing on your plate'; };
 function render() {
+ if (ui.sheet?.add) drawPast();
   if (shared && S?.members.length && who(me)?.active) setTimeout(() => shared && openShared());
   if (ui.hold) { ui.dirty = true; return; } // let a finishing chore take its bow first
   document.body.dataset.tab = S?.members.length && who(me)?.active ? ui.tab : 'today';
@@ -640,6 +652,8 @@ const A = {
   async 'del-recipe'(e) { if (twice(e, 'Tap again to delete') && await act('DELETE', '/recipes/' + e.dataset.id, {}, 'Recipe deleted')) closeSheet(); },
   line(e) { const l = ui.lines[e.dataset.id]; l.on = !l.on; e.classList.toggle('on', l.on); e.setAttribute('aria-checked', l.on); countLines(); },
   store(e) { ui.store = e.dataset.id; store.set('store', ui.store); render(); }, 'new-store': () => renameSheet('stores'),
+  past(e) { const k = S.known.find(x => x.key === e.dataset.id); shop('POST', '/items', { id: uid(), text: k.name, store_id: S.stores.some(s => s.id === k.store_id) ? k.store_id : ui.store }); drawPast(); },
+  async 'past-n'(e) { const v = +e.dataset.n; if (v > 0) await act('PATCH', '/items/' + e.dataset.id, { amount_text: String(Math.round(v * 1000) / 1000) }); else await act('DELETE', '/items/' + e.dataset.id, {}, 'Removed'); drawPast(); },
   again(e) { // keeps an amount you'd started typing, like "2 gar"
     const k = S.known.find(x => x.key === e.dataset.id), qi = $('#qi'), amount = /^[\d\s./½¼¾]+/.exec(qi.value.trim())?.[0] || ''; qi.value = '';
     shop('POST', '/items', { id: uid(), text: amount + k.name, store_id: S.stores.some(s => s.id === k.store_id) ? k.store_id : ui.store });
@@ -686,6 +700,8 @@ const F = {
   },
   async 'kroger-form'(f, v) { storesSheet((await api('POST', '/kroger/connect', v, 30000)).stores); }, async 'price-form'(f, v) { await api('POST', '/prices', { ...v, amount: v.amount || '1', name: f.dataset.name }); return v.price ? 'Price saved' : 'Back to the estimate'; },
   async 'timer-form'(f, v) { const m = Number(v.min); if (m > 0) startTimer(m * 60, `${ui.cook.r.title}, step ${ui.cook.i}`); f.reset(); hideKeyboard(); },
+  async 'add-form'(f, v) { const name = (v.name || '').trim(), q = Number(v.qty); if (!name) { f.name.focus?.(); throw new Error('Type an item, or tap Add next to one below.'); }
+    shop('POST', '/items', { id: uid(), text: name, store_id: ui.store, ...(q > 0 && (q !== 1 || v.unit) ? { amount: `${q} ${v.unit}`.trim() } : {}) }); f.reset(); hideKeyboard(); drawPast(); toast(`Added ${name}`); },
   async 'paste-week'(f, v) { weekSheet(await api('POST', '/plan/parse', { text: v.text })); },
   async 'week-form'(f, v) { const meals = [...f.querySelectorAll('[data-meal]')].map(x => ({ date: ui.pasted.days[x.dataset.day].date, meal: x.dataset.meal, title: x.value.trim() })).filter(x => x.title), r = await api('POST', '/plan/paste', { meals, replace: !!v.replace }); return `Added ${n(r.added, 'meal')}${r.kept ? `, kept ${r.kept} already planned` : ''}`; },
   async 'pack-form'(f, v) { const r = await api('POST', '/chores/pack', v); return `Added ${n(r.added, 'chore')}`; },
@@ -699,14 +715,14 @@ const F = {
 };
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target;
-  if (f.id === 'quick') { const t = f.text.value.trim(); if (!t) return; f.text.value = ''; $('#again').innerHTML = againHtml(''); shop('POST', '/items', { id: uid(), text: t, store_id: ui.store }); return; }
+  if (f.id === 'quick') { const t = f.text.value.trim(); if (!t) return addSheet(); f.text.value = ''; $('#again').innerHTML = againHtml(''); shop('POST', '/items', { id: uid(), text: t, store_id: ui.store }); return; }
   const fn = F[f.id], btn = $('button.main', f) || $('button', f), err = $('.err', f); if (!fn || btn?.disabled) return;
   if (err) err.textContent = ''; const label = btn?.innerHTML; if (btn) { btn.disabled = true; if (f.id === 'import-form') btn.textContent = 'Getting the recipe…'; }
   try { const msg = await fn(f, vals(f)); if (typeof msg === 'string') { await refresh(); if (ui.back && ['recipe-form', 'price-form'].includes(f.id)) await goBack(); else closeSheet(); toast(msg); } }
   catch (x) { if (!(x instanceof Offline) && !x.status) console.error(x); if (err) { err.textContent = x.message; err.scrollIntoView({ block: 'nearest' }); } else toast(x.message); }
   finally { if (btn?.isConnected) { btn.disabled = false; if (btn.innerHTML !== label) btn.innerHTML = label; } }
 });
-document.addEventListener('input', e => { if (e.target.id === 'rq') { ui.rq = e.target.value; render(); } if (e.target.id === 'pq') pickList(); if (e.target.id === 'qi') $('#again').innerHTML = againHtml(e.target.value); if (e.target.id === 'zoom' && ui.crop) { const c = $('#crop'), p = ui.crop, z = +e.target.value, k = z / p.z; p.x = c.width / 2 - (c.width / 2 - p.x) * k; p.y = c.height / 2 - (c.height / 2 - p.y) * k; p.z = z; drawCrop(); } });
+document.addEventListener('input', e => { if (e.target.id === 'rq') { ui.rq = e.target.value; render(); } if (e.target.id === 'pq') pickList(); if (e.target.id === 'aq') drawPast(); if (e.target.id === 'qi') $('#again').innerHTML = againHtml(e.target.value); if (e.target.id === 'zoom' && ui.crop) { const c = $('#crop'), p = ui.crop, z = +e.target.value, k = z / p.z; p.x = c.width / 2 - (c.width / 2 - p.x) * k; p.y = c.height / 2 - (c.height / 2 - p.y) * k; p.z = z; drawCrop(); } });
 document.addEventListener('change', async e => {
   const t = e.target; if (t.closest('#chore-form')) choreForm();
   if (t.name === 'w_cost' || t.name === 'w_health') act('PATCH', '/settings', { [t.name]: t.value }, 'Saved');
