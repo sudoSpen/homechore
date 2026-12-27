@@ -35,6 +35,10 @@ try:
         # the celebration, frame by frame
         g.locator('.li.card', has_text='Dishes').locator('.check').click(); g.wait_for_selector('#party'); [shot(g, f'06-party-{i}', t) for i, t in enumerate((90, 160, 330))]; g.wait_for_selector('#toast >> text=Dishes done'); shot(g, '07-after', 250)
         g.click('#toast button'); g.wait_for_selector('text=Put back'); assert g.locator('.li.card', has_text='Dishes').count() == 1
+        # forgot to check it off last night
+        api('POST', '/chores', {'title': 'Lock Up', 'repeat_type': 'days', 'repeat_every': 7, 'next_due': min(c['next_due'] for c in api('GET', '/state')['chores'] if c['next_due']), 'mode': 'anyone'}, A); g.wait_for_selector('.li.card:has-text("Lock Up")')
+        g.locator('.li.card', has_text='Lock Up').locator('.grow').click(); g.wait_for_selector('#when'); g.locator('#when .picks label', has_text='Yesterday').click(); shot(g, '39-when'); g.click(f'[data-act=done-by][data-who="{A}"]'); g.wait_for_selector('#toast >> text=Lock Up done yesterday'); g.click('#toast button:has-text("Undo")'); g.wait_for_selector('.li.card:has-text("due yesterday"):has-text("Lock Up")')
+        g.locator('.li.card', has_text='Lock Up').locator('.check').click(); g.wait_for_selector('#toast button:has-text("It was yesterday")'); shot(g, '40-late'); g.click('#toast button:has-text("It was yesterday")'); g.wait_for_selector('text=counted for yesterday')
         while True:  # finish everything due and expect the big finish
             due = [c for c in api('GET', '/state')['chores'] if c['next_due'] and c['next_due'] <= T]
             if not due: break

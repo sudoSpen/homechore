@@ -1,8 +1,10 @@
 FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production DATA_DIR=/data PORT=8090
+# These two only change when a dependency does, so most updates reuse the download below.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
+COPY VERSION ./
 COPY src ./src
 COPY public ./public
 USER node

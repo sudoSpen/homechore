@@ -21,6 +21,8 @@ fi
 
 echo "Building HomeChore. The first time can take a few minutes..."
 $SUDO docker compose up -d --build
+# Clear out this app's own replaced builds. Nothing from your other apps matches this label.
+$SUDO docker image prune -f --filter label=com.docker.compose.project=homechore >/dev/null 2>&1 || true
 
 printf "Starting"
 for _ in $(seq 1 40); do

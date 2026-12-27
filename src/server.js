@@ -10,7 +10,7 @@ import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
-const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+const VERSION = fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const J = JSON.parse, S = JSON.stringify;
 class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code; } }

@@ -77,10 +77,11 @@ async function act(method, path, body, done) {
 
 /* ---------- toast and sheets ---------- */
 let toastTimer;
-function toast(msg, label, fn, person) {
+function toast(msg, label, fn, person, extra) {
   const t = $('#toast'); const d = document.createElement('div'); d.innerHTML = person ? face(person) : ''; d.append(msg);
+  if (extra) { const b = document.createElement('button'); b.textContent = extra[0]; b.onclick = () => { t.replaceChildren(); extra[1](); }; d.append(b); d.classList.add('two-up'); }
   if (label) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { t.replaceChildren(); fn(); }; d.append(b); }
-  t.replaceChildren(d); (sheet.open ? sheet : document.body).append(t); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.replaceChildren(), label ? 7000 : 3800);
+  t.replaceChildren(d); (sheet.open ? sheet : document.body).append(t); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.replaceChildren(), extra ? 10000 : label ? 7000 : 3800);
 }
 const sheet = $('#sheet'), sheetBody = $('#sheet-body');
 function openSheet(title, html, tools = '') {
@@ -212,9 +213,10 @@ function route() {
 
 /* ---------- sheets ---------- */
 const doneSheet = c => openSheet('Who did it?', `<div class="job h${hue(c.id)}"><span class="blob" aria-hidden="true">${esc(jobIcon(c))}</span><span class="grow"><h3>${esc(c.title)}</h3><span class="soft">${turnText(c)}${c.points ? ', ' + n(c.points, 'point') : ''}</span></span></div>
+  <div class="f" id="when" role="group" aria-label="When">When${picks('when', [[S.today, 'Today'], [plus(S.today, -1), 'Yesterday'], ['other', 'Another day']], S.today)}<input type="date" id="when-date" aria-label="Which day" max="${S.today}" value="${plus(S.today, -2)}" hidden></div>
   <div class="doers">${[...active()].sort((a, b) => (b.id === me) - (a.id === me)).map(m => `<button class="doer" data-act="done-by" data-id="${c.id}" data-who="${m.id}">${face(m.id)}<span>${m.id === me ? 'I did it' : `${esc(m.name)} did it`}</span>${c.turn === m.id ? `<small>${m.id === me ? 'Your' : 'Their'} turn</small>` : ''}</button>`).join('')}</div>
   ${c.notes ? `<p style="white-space:pre-wrap;margin-bottom:20px">${esc(c.notes)}</p>` : ''}
-  <div class="row-btns"><button class="btn" data-act="log" data-id="${c.id}">Done on another day</button>${!['none', 'asneeded'].includes(c.repeat_type) ? `<button class="btn" data-act="skip" data-id="${c.id}">Skip this time</button>` : ''}</div><button class="btn wide" style="margin-top:10px" data-act="edit-chore" data-id="${c.id}">Edit chore</button>`);
+  ${!['none', 'asneeded'].includes(c.repeat_type) ? `<button class="btn wide" data-act="skip" data-id="${c.id}">Skip this time</button>` : ''}<button class="btn wide" style="margin-top:10px" data-act="edit-chore" data-id="${c.id}">Edit chore</button>`);
 function choreSheet(c) {
   const e = c || { title: '', notes: '', points: 1, repeat_type: 'days', repeat_every: 7, repeat_days: [], mode: 'anyone', rotation: active().map(m => m.id), turn: me, next_due: S.today };
   const rot = e.rotation?.length ? e.rotation : active().map(m => m.id);
@@ -239,12 +241,12 @@ function choreForm() {
   $$('[data-show]', f).forEach(x => x.hidden = !x.dataset.show.split(' ').includes(r)); $$('[data-rot]', f).forEach(x => x.hidden = f.mode.value !== 'rotate');
   $('[data-due]', f).textContent = r === 'none' ? 'Due date (optional)' : 'Next due';
 }
-const entrySheet = (r, isNew) => openSheet(isNew ? 'Mark done' : 'Fix this entry', `<form id="${isNew ? 'log-form' : 'entry-form'}" data-id="${r.id}"><h3>${esc(r.title)}</h3>
+const entrySheet = r => openSheet('Fix this entry', `<form id="entry-form" data-id="${r.id}"><h3>${esc(r.title)}</h3>
   <div class="f" role="group" aria-label="Who did it">Who did it${picks('member_id', S.members.filter(m => m.active || m.id === r.member_id).map(m => [m.id, m.name]), r.member_id)}</div>
   <label class="f">When<input type="date" name="done_on" required max="${S.today}" value="${r.done_on}"></label>
-  ${isNew ? '' : `<div class="f" role="group" aria-label="Points">Points${stepper('points', r.points)}</div>`}
-  <p class="err" role="alert"></p><button class="btn main wide">${isNew ? 'Mark done' : 'Save changes'}</button>
-  ${isNew ? '' : `<button type="button" class="btn danger wide" data-act="unlog" data-id="${r.id}">It wasn’t done, remove it</button><p class="soft">Removing takes the points back. If this was the latest time, the chore goes back on the to-do list.</p>`}</form>`);
+  <div class="f" role="group" aria-label="Points">Points${stepper('points', r.points)}</div>
+  <p class="err" role="alert"></p><button class="btn main wide">Save changes</button>
+  <button type="button" class="btn danger wide" data-act="unlog" data-id="${r.id}">It wasn’t done, remove it</button><p class="soft">Removing takes the points back. If this was the latest time, the chore goes back on the to-do list.</p></form>`);
 
 async function pickSheet(date, meal, extra, main = '') {
   const snack = meal === 'snack'; extra = !snack && (extra ?? hasMain(date, meal)); const under = extra && (S.plan.find(p => p.id === main) || planFor(date, meal).find(p => !p.extra));
@@ -437,18 +439,21 @@ function finale() {
   const d = document.createElement('button'); d.className = 'finale'; d.setAttribute('aria-label', 'All done for today. Tap to close.'); d.innerHTML = `<span class="crew">${active().map(m => face(m.id)).join('')}</span><strong>All done<br>for today!</strong>`;
   d.onclick = () => d.remove(); document.body.append(d); setTimeout(() => d.classList.add('out'), 2500); setTimeout(() => d.remove(), 2850);
 }
-async function finishChore(c, by = me) {
+async function finishChore(c, by = me, on = S.today) {
   const e = $(`#view .check[data-id="${c.id}"]`) || document.createElement('button'), row = e.closest('.li') || e, before = dueChores().length; ui.hold = (ui.hold || 0) + 1; e.disabled = true; e.classList.add('on');
   let r = null, err = null;
   try {
-    r = await api('POST', `/chores/${c.id}/complete`, { member_id: by });
+    r = await api('POST', `/chores/${c.id}/complete`, { member_id: by, done_on: on });
     const at = e.getBoundingClientRect(), b = e.isConnected && at.top > 0 && at.bottom < innerHeight ? at : new DOMRect(innerWidth / 2, innerHeight * .5, 0, 0); confetti(b.left + b.width / 2, b.top + b.height / 2, { emoji: [jobIcon(c), '✨'] }); flyPoints(b, c.points); row.classList.add('yay');
     if (!calm.matches && c.repeat_type === 'asneeded') await wait(700); // it stays on the list
     else if (!calm.matches) { await wait(620); row.style.height = row.offsetHeight + 'px'; row.offsetHeight; row.classList.add('bye'); await wait(300); }
   } catch (x) { err = x; }
   ui.hold--; await refresh(); if (!ui.hold) render();
   if (err) { if (err instanceof Offline) setOnline(false); return toast(err.message); }
-  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done${by === me ? '' : ` by ${who(by).name}`}`, 'Undo', () => act('DELETE', '/completions/' + r.id, {}, 'Put back'), by);
+  const back = on === S.today ? '' : on === plus(S.today, -1) ? ' yesterday' : ` on ${near(on)}`, late = !back && c.next_due && c.next_due < S.today;
+  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done${by === me ? '' : ` by ${who(by).name}`}${back}`, 'Undo', () => act('DELETE', '/completions/' + r.id, {}, 'Put back'), by,
+    // Checked off the morning after? One tap fixes the day.
+    late && ['It was yesterday', () => act('PATCH', '/completions/' + r.id, { done_on: plus(S.today, -1) }, `${c.title} counted for yesterday`)]);
   if (before && c.next_due && c.next_due <= S.today && !dueChores().length) finale();
 }
 
@@ -461,14 +466,13 @@ const A = {
   iam: e => { me = e.dataset.id; store.set('me', me); route(); }, switch: () => { me = null; store.set('me', null); pushOff().finally(() => { closeSheet(); render(); }); },
   // Your chore or anyone's: one tap. Someone else's turn: ask who really did it.
   done(e) { const c = S.chores.find(x => x.id === e.dataset.id); if (!c) return; c.turn && c.turn !== me ? doneSheet(c) : finishChore(c); },
-  'done-by'(e) { const c = S.chores.find(x => x.id === e.dataset.id), by = e.dataset.who; closeSheet(); if (c) finishChore(c, by); },
+  'done-by'(e) { const c = S.chores.find(x => x.id === e.dataset.id), by = e.dataset.who, pick = $('#when input:checked')?.value, on = pick === 'other' ? $('#when-date').value : pick; if (!on || on > S.today) return toast('Pick a day that isn’t in the future.'); closeSheet(); if (c) finishChore(c, by, on); },
   'edit-chore': e => choreSheet(S.chores.find(c => c.id === e.dataset.id)),
   bump(e) { const i = $('input', e.parentElement); i.value = Math.min(+i.max || 100, Math.max(0, (Number(i.value) || 0) + +e.dataset.id)); i.dispatchEvent(new Event('change', { bubbles: true })); i.classList.remove('hop'); i.offsetWidth; i.classList.add('hop'); },
   examples: () => act('POST', '/chores/examples', {}, 'Examples added'), async 'clear-examples'(e) { if (twice(e, 'Tap again to clear')) act('POST', '/chores/examples/clear', {}, 'Examples cleared'); },
   photo: e => photoSheet(e.dataset.kind), async 'no-photo'(e) { const k = e.dataset.kind; if (await act('PATCH', k === 'house' ? '/settings' : '/members/' + k, k === 'house' ? { house_data: '' } : { photo_data: '' }, 'Photo removed')) settingsSheet(); },
   noprompt() { store.set('noprompt', true); render(); },
   chore: e => doneSheet(S.chores.find(c => c.id === e.dataset.id)), 'new-chore': () => choreSheet(),
-  log: e => { const c = S.chores.find(x => x.id === e.dataset.id); entrySheet({ ...c, member_id: me, done_on: S.today }, true); },
   async skip(e) { if (await act('POST', `/chores/${e.dataset.id}/skip`, {}, 'Skipped to the next time')) closeSheet(); },
   async 'del-chore'(e) { if (twice(e, 'Tap again to delete') && await act('DELETE', '/chores/' + e.dataset.id, {}, 'Chore deleted')) closeSheet(); },
   ctab(e) { ui.chores = e.dataset.id; render(); loadChoreTab().then(render); },
@@ -530,7 +534,7 @@ const F = {
     f.dataset.id ? await api('PATCH', '/chores/' + f.dataset.id, b) : await api('POST', '/chores', b); return f.dataset.id ? 'Chore saved' : 'Chore added';
   },
   async 'photo-form'(f) { const d = $('#crop').toDataURL('image/jpeg', .87), k = f.dataset.kind; await api('PATCH', k === 'house' ? '/settings' : '/members/' + k, k === 'house' ? { house_data: d } : { photo_data: d }, 45000); return 'Photo saved'; },
-  async 'log-form'(f, v) { const c = S.chores.find(x => x.id === f.dataset.id); await api('POST', `/chores/${f.dataset.id}/complete`, v); setTimeout(() => confetti(innerWidth / 2, innerHeight * .55, { count: 60, emoji: [jobIcon(c), '✨'] }), 250); return 'Marked done'; }, async 'entry-form'(f, v) { await api('PATCH', '/completions/' + f.dataset.id, v); return 'Entry updated'; },
+  async 'entry-form'(f, v) { await api('PATCH', '/completions/' + f.dataset.id, v); return 'Entry updated'; },
   async 'own-form'(f, v) { if (!v.title.trim()) return false; const { date, meal } = f.dataset, r = S.recipes.find(x => x.title.toLowerCase() === v.title.trim().toLowerCase()); return api('POST', '/plan', { date, meal, title: v.title, recipe_id: r?.id, extra: !!f.dataset.extra, main_id: f.dataset.main }).then(x => (meal === 'snack' ? 'Snack added' : f.dataset.extra ? `Added to ${meal}: ${near(date)}` : `Planned for ${near(date)}`) + shopped(x)); },
   async 'meal-form'(f, v) { await api('PATCH', '/plan/' + f.dataset.id, v); return 'Meal saved'; }, async 'when-form'(f, v) { if (v.meal === 'snack') v.date = plus(weekStart(v.date), 6); const x = await api('POST', '/plan', { ...v, recipe_id: ui.r.id, servings: ui.serv }); return `${v.meal === 'snack' ? 'Snack added' : `Planned for ${near(v.date)}`}${shopped(x)}`; }, async 'had-form'(f, v) { await api('POST', '/plan', { ...v, recipe_id: ui.r.id, had: true }); return 'Saved'; },
   async 'import-form'(f, v) {
@@ -560,6 +564,7 @@ document.addEventListener('change', async e => {
   const t = e.target; if (t.closest('#chore-form')) choreForm();
   if (t.name === 'w_cost' || t.name === 'w_health') act('PATCH', '/settings', { [t.name]: t.value }, 'Saved');
   if (t.name === 'theme') { store.set('theme', t.value); applyTheme(); }
+  if (t.name === 'when') $('#when-date').hidden = t.value !== 'other';
   if (t.closest('#amounts')) $('#amounts').dataset.touched = 1;
   if (t.id === 'auto-list') act('PATCH', '/settings', { auto_list: t.checked }, 'Saved');
   if (t.id === 'wake') wake(t.checked);

@@ -138,3 +138,9 @@ test('as-needed chores never come due and never leave', async () => {
   assert.equal((await api('GET', '/completions')).rows.filter(r => r.chore_id === id).length, 2); await api('DELETE', '/completions/' + a.id, {}); assert.ok(await find()); await api('POST', `/chores/${id}/skip`, {}, 400);
   await api('PATCH', '/chores/' + id, { repeat_type: 'days', repeat_every: 7 }); assert.equal((await find()).next_due, t); await api('PATCH', '/chores/' + id, { repeat_type: 'asneeded', next_due: t }); assert.equal((await find()).next_due, null);
 });
+test('a chore finished yesterday can be logged today', async () => {
+  const y = addDays(t, -1), mk = o => api('POST', '/chores', { title: 'Late one', points: 2, next_due: y, ...o }), due = async id => (await st()).chores.find(c => c.id === id).next_due;
+  const daily = (await mk({ repeat_type: 'days', repeat_every: 1 })).id; await api('POST', `/chores/${daily}/complete`, { done_on: y }); assert.equal(await due(daily), t, 'today still needs doing');
+  const weekly = (await mk({ repeat_type: 'days', repeat_every: 7 })).id, k = await api('POST', `/chores/${weekly}/complete`, {}); assert.equal(await due(weekly), addDays(t, 7)); await api('PATCH', '/completions/' + k.id, { done_on: y }); assert.equal(await due(weekly), addDays(y, 7));
+  assert.equal((await api('GET', '/completions')).rows.find(r => r.id === k.id).done_on, y);
+});

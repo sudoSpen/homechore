@@ -230,3 +230,6 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 .amount .picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:7px}.amount .picks span{padding:0;font-size:21px}.amount .picks label:first-child span{font-size:14px}
 .li button.amt{min-height:44px;min-width:44px;padding:0 4px}.amt i{font-style:normal;font-size:14px;opacity:.75}
 @media(max-width:374px){.amount-top{grid-template-columns:1fr}}
+
+#when{margin-bottom:20px}#when .picks{display:grid;grid-template-columns:repeat(3,1fr)}#when .picks span{padding:0 6px}
+#toast .two-up{flex-wrap:wrap;gap:2px 8px;padding-block:10px}
