@@ -471,7 +471,7 @@ function recipeForm(r = {}, note = '') {
     <label class="f">Notes<textarea name="notes">${esc(r.notes)}</textarea></label>
     <label class="f">Link to the original<input name="source_url" type="url" inputmode="url" value="${esc(r.source_url)}" placeholder="https://" autocapitalize="off"></label><input type="hidden" name="source_name" value="${esc(r.source_name)}">
     <label class="f">${r.image || r.image_url ? 'Replace the photo' : 'Photo'}<input type="file" id="pic" accept="image/*"></label>
-    <p class="err" role="alert"></p><button class="btn main wide">${ui.forMeal ? 'Save and add to the plan' : 'Save recipe'}</button>${r.id ? `<button type="button" class="btn danger wide" data-act="del-recipe" data-id="${r.id}">Delete recipe</button>` : ''}</form>`);
+    <p class="err" role="alert"></p><button class="btn main wide">${ui.forMeal ? 'Save and add to the plan' : 'Save recipe'}</button>${r.id ? `<button type="button" class="btn danger wide" data-act="del-recipe" data-id="${r.id}">Delete recipe</button>` : ''}</form>`, '<button class="btn main savetop" form="recipe-form">Save</button>');
   $('#photo').onerror = e => { e.target.hidden = true; };
 }
 async function shrink(file) {
@@ -720,11 +720,11 @@ const F = {
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target;
   if (f.id === 'quick') { const t = f.text.value.trim(); if (!t) return addSheet(); f.text.value = ''; $('#again').innerHTML = againHtml(''); shop('POST', '/items', { id: uid(), text: t, store_id: ui.store }); return; }
-  const fn = F[f.id], btn = $('button.main', f) || $('button', f), err = $('.err', f); if (!fn || btn?.disabled) return;
-  if (err) err.textContent = ''; const label = btn?.innerHTML; if (btn) { btn.disabled = true; if (f.id === 'import-form') btn.textContent = 'Getting the recipe…'; }
+  const fn = F[f.id], btn = $('button.main', f) || $('button', f), top = $(`.savetop[form="${f.id}"]`), err = $('.err', f); if (!fn || btn?.disabled) return;
+  if (err) err.textContent = ''; const label = btn?.innerHTML; if (top) top.disabled = true; if (btn) { btn.disabled = true; if (f.id === 'import-form') btn.textContent = 'Getting the recipe…'; }
   try { const msg = await fn(f, vals(f)); if (typeof msg === 'string') { await refresh(); if (ui.back && ['recipe-form', 'price-form'].includes(f.id)) await goBack(); else closeSheet(); toast(msg); } }
   catch (x) { if (!(x instanceof Offline) && !x.status) console.error(x); if (err) { err.textContent = x.message; err.scrollIntoView({ block: 'nearest' }); } else toast(x.message); }
-  finally { if (btn?.isConnected) { btn.disabled = false; if (btn.innerHTML !== label) btn.innerHTML = label; } }
+  finally { if (top) top.disabled = false; if (btn?.isConnected) { btn.disabled = false; if (btn.innerHTML !== label) btn.innerHTML = label; } }
 });
 document.addEventListener('input', e => { if (e.target.id === 'rq') { ui.rq = e.target.value; render(); } if (e.target.id === 'pq') pickList(); if (e.target.id === 'aq') drawPast(); if (e.target.id === 'qi') $('#again').innerHTML = againHtml(e.target.value); if (e.target.id === 'zoom' && ui.crop) { const c = $('#crop'), p = ui.crop, z = +e.target.value, k = z / p.z; p.x = c.width / 2 - (c.width / 2 - p.x) * k; p.y = c.height / 2 - (c.height / 2 - p.y) * k; p.z = z; drawCrop(); } });
 document.addEventListener('change', async e => {
