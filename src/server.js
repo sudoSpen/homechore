@@ -5,7 +5,7 @@ import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
 import { suggest } from './suggest.js'; import { TAGS, isMeal, fits, cleanTags, guessTags } from './tags.js';
 import { importRecipe, download, imageExt, safeUrl, ImportError } from './importer.js';
-import STARTERS, { SNACKS } from './starter-recipes.js';
+import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
@@ -50,7 +50,7 @@ function state() {
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
-    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), bare: !!r.bare, empty: !!r.empty, favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
     plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
   };
@@ -222,7 +222,9 @@ let starting = false;
 // Safe to run again if the server restarts halfway: links already in the library, or deleted from it, are skipped.
 function loadStarters() {
   if (process.env.STARTER_RECIPES === '0' || !activeMembers().length) return;
-  if (!setting('starter_snacks')) tx(() => { setSetting('starter_snacks', true); for (const r of SNACKS) if (!get('SELECT id FROM recipes WHERE title=? COLLATE NOCASE', r.title)) insert('recipes', { id: uid(), created_at: Date.now(), ...recipeFields({ ...r, tags: ['snack'] }) }); });
+  if (setting('starter_snacks') !== 2) tx(() => {
+    if (setting('starter_snacks')) for (const t of OLD_SNACKS) run("DELETE FROM recipes WHERE title=? AND source_url='' AND favorite=0 AND tags='[\"snack\"]' AND id NOT IN (SELECT recipe_id FROM plan WHERE recipe_id IS NOT NULL)", t);
+    setSetting('starter_snacks', 2); for (const r of SNACKS) if (!get('SELECT id FROM recipes WHERE title=? COLLATE NOCASE', r.title)) insert('recipes', { id: uid(), created_at: Date.now(), ...recipeFields({ ...r, tags: ['snack'] }) }); });
   if (starting || setting('starters_loaded')) return;
   const have = new Set(all("SELECT source_url FROM recipes WHERE source_url<>''").map(r => sameUrl(r.source_url))), list = STARTERS.filter(([, , u]) => !have.has(sameUrl(u))).map(([title, tags, url]) => ({ title, tags, url }));
   if (!list.length) return setSetting('starters_loaded', true); starting = true; enqueue(list);
@@ -234,10 +236,15 @@ const mainOf = (date, meal) => get('SELECT id FROM plan WHERE date=? AND meal=? 
 // Saves a planned meal. A side joins its main dish; a new main picks up sides that were waiting for one.
 const savePlanAdopt = (id, w) => run('UPDATE plan SET main_id=? WHERE date=? AND meal=? AND extra=1 AND main_id IS NULL', id, w.date, w.meal);
 function savePlan(p) { insert('plan', p); if (!p.extra && p.meal !== 'snack') run('UPDATE plan SET main_id=? WHERE date=? AND meal=? AND extra=1 AND main_id IS NULL', p.id, p.date, p.meal); }
+// A typed snack is saved to the recipe library by name, ready to pick next time. "2 boxes pretzels" saves as "Pretzels".
+function snackItem(typed) {
+  const name = upFirst(parseIngredient(typed).name), key = keyOf(name), old = all("SELECT * FROM recipes WHERE deleted=0 AND tags LIKE '%\"snack\"%'").find(r => keyOf(r.title) === key); if (old) return old;
+  const id = uid(); insert('recipes', { id, title: name, tags: '["snack"]', created_at: Date.now() }); return row('recipes', id);
+}
 function planEntry(b) {
-  const r = b.recipe_id ? row('recipes', b.recipe_id) : null, meal = MEALS.includes(b.meal) ? b.meal : 'dinner';
+  const meal = MEALS.includes(b.meal) ? b.meal : 'dinner', r = b.recipe_id ? row('recipes', b.recipe_id) : meal === 'snack' ? snackItem(need(text(b.title, 120), 'Type a snack.')) : null;
   const extra = meal !== 'snack' && (has(b, 'extra') ? b.extra : r && !isMeal(J(r.tags))) ? 1 : 0, chosen = extra && b.main_id && get('SELECT id FROM plan WHERE id=? AND date=? AND meal=? AND extra=0', String(b.main_id), String(b.date), meal)?.id;
-  return { id: uid(), date: day(b.date), meal, recipe_id: r?.id || null, title: r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), extra, main_id: extra ? chosen || mainOf(day(b.date), meal) : null, created_at: Date.now() };
+  return { id: uid(), date: day(b.date), meal, recipe_id: r?.id || null, title: (meal === 'snack' && !b.recipe_id && text(b.title, 120)) || r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), extra, main_id: extra ? chosen || mainOf(day(b.date), meal) : null, created_at: Date.now() };
 }
 // Sides can come back sooner than whole dinners do.
 function suggestions(date, meal, extra = {}, kind = 'main') {
@@ -376,6 +383,11 @@ on('POST', '/recipes/import', async ({ b }) => {
   if (dup) return { duplicate: { id: dup.id, title: dup.title } };
   return { recipe: await importRecipe(url.href) };
 });
+on('POST', '/snacks', ({ b }) => tx(() => {
+  const name = need(text(b.name, 120), 'Type a snack.'), r = b.id ? row('recipes', b.id) : snackItem(name), title = b.id ? name : r.title;
+  if (b.id) { update('recipes', r.id, { title }); run('UPDATE plan SET title=? WHERE recipe_id=? AND date>=?', title, r.id, today()); }
+  if (b.store_id) { learn(keyOf(title), null, row('stores', b.store_id).id); } return { id: r.id };
+}));
 on('POST', '/recipes/import-list', ({ b }) => {
   const list = readList(b.text); if (!list.length) throw new Bad('No links found. Each recipe needs a web address starting with https://');
   const have = new Set(all("SELECT source_url FROM recipes WHERE deleted=0 AND source_url<>''").map(r => sameUrl(r.source_url))), fresh = list.filter(x => !have.has(sameUrl(x.url)));

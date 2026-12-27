@@ -23,12 +23,10 @@ export default [
   ['Coconut Rice', ['side'], 'https://www.recipetineats.com/fluffy-coconut-rice/#h-what-to-serve-with-coconut-rice']
 ];
 
-// Simple snacks to try the snack section with.
+// Snacks are mostly things you buy, so most are just a name. A recipe works too.
 export const SNACKS = [
-  { title: 'Apple slices and peanut butter', servings: 2, total_min: 5, ingredients: ['2 apples', '4 tbsp peanut butter'], steps: ['Slice the apples and serve with peanut butter for dipping.'] },
-  { title: 'Trail mix', servings: 8, total_min: 5, ingredients: ['1 cup almonds', '1 cup pretzels', '1 cup raisins', '1/2 cup chocolate chips'], steps: ['Stir everything together and keep it in a sealed jar.'] },
-  { title: 'Stovetop popcorn', servings: 4, total_min: 10, ingredients: ['1/2 cup popcorn kernels', '3 tbsp vegetable oil', 'Salt'], steps: ['Heat the oil with 3 kernels in a lidded pot over medium-high heat.', 'When those pop, add the rest and cover. Shake now and then until the popping slows.', 'Take it off the heat and salt to taste.'] },
-  { title: 'Hummus and veggies', servings: 4, total_min: 10, ingredients: ['1 container hummus', '3 carrots', '1 cucumber', '1 red bell pepper'], steps: ['Cut the vegetables into sticks and serve with the hummus.'] },
-  { title: 'Yogurt and berries', servings: 2, total_min: 5, ingredients: ['2 cups vanilla yogurt', '1 cup strawberries', '1/2 cup granola'], steps: ['Slice the strawberries, then layer everything in two bowls.'] },
-  { title: 'Cheese and crackers', servings: 4, total_min: 5, ingredients: ['8 oz cheddar cheese', '1 box crackers', '1 bunch grapes'], steps: ['Slice the cheese and set it out with the crackers and grapes.'] }
+  ...['Granola bars', 'Goldfish crackers', 'String cheese', 'Tortilla chips', 'Pretzels', 'Fruit snacks', 'Yogurt cups', 'Grapes', 'Bagged popcorn'].map(title => ({ title })),
+  { title: 'Apple slices and peanut butter', servings: 2, total_min: 5, ingredients: ['2 apples', '4 tbsp peanut butter'], steps: ['Slice the apples and serve with peanut butter for dipping.'] }
 ];
+// Version 1.5.0 started people off with these; they come out if nobody used them.
+export const OLD_SNACKS = ['Trail mix', 'Stovetop popcorn', 'Hummus and veggies', 'Yogurt and berries', 'Cheese and crackers'];

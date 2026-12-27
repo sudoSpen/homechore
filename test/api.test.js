@@ -111,3 +111,10 @@ test('every snack reaches the shopping list', async () => {
   await api('PATCH', '/settings', { auto_list: false }); const a = await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: plain }); await api('POST', '/plan', { date: D, meal: 'snack', title: 'Pretzels' }); await api('POST', '/plan', { date: D, meal: 'dinner', title: 'Eating out' });
   assert.ok(await has('Mystery bites')); assert.ok(await has('Pretzels')); assert.ok(!(await has('Eating out'))); await api('DELETE', '/plan/' + a.id, {}); assert.ok(!(await has('Mystery bites'))); await api('PATCH', '/settings', { auto_list: true });
 });
+test('typed snacks are saved as items to buy', async () => {
+  const D = addDays(t, 100), lib = async n => (await st()).recipes.filter(r => r.title === n), store = (await api('POST', '/stores', { name: 'Smiths' })).id;
+  await api('POST', '/plan', { date: D, meal: 'snack', title: '2 boxes fig bars' }); assert.equal((await lib('Fig bars')).length, 1); let s = await st(); assert.equal(s.items.find(i => i.name === 'Fig bars').amount_text, '2 boxes'); assert.equal(s.plan.find(p => p.date === D).title, '2 boxes fig bars');
+  await api('POST', '/plan', { date: addDays(D, 7), meal: 'snack', title: 'fig bar' }); assert.equal((await lib('Fig bars')).length, 1, 'no duplicate');
+  const { id } = await api('POST', '/snacks', { name: 'Cheese puffs', store_id: store }); assert.equal((await lib('Cheese puffs'))[0].store_id, store);
+  await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: id }); assert.equal((await st()).items.find(i => i.name === 'Cheese puffs').store_id, store);
+});
