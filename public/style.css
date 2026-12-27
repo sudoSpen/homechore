@@ -276,3 +276,4 @@ body:has(>#timers:not([hidden])) #view::after{content:'';display:block;height:ca
 .step.mini{gap:7px}.step.mini button{width:44px;height:44px;border-radius:13px}.step.mini input:not([type=checkbox]):not([type=radio]){width:74px;font-size:24px}.step.mini>b{min-width:26px;text-align:center;font:800 19px/1 var(--head)}.addamt{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
 .sh .savetop{flex:none;min-height:44px;padding:0 20px;margin-bottom:0}#recipe-form :is(input,textarea){scroll-margin:90px 0 20px}
 .li.withlink{flex-wrap:wrap}.li.withlink>.grow{flex:1 1 0}.findit{flex-basis:100%;display:flex;align-items:center;min-height:44px;margin:-8px 0 -4px;padding-left:50px;color:var(--rim);font-weight:600;font-size:15px}
+body.out{padding-left:0}body.out #view{margin:0 auto;max-width:520px}#gate form{display:grid;gap:16px}#gate h1{margin-bottom:6px}#gate img{justify-self:start}

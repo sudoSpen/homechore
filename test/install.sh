@@ -4,7 +4,7 @@ set -euo pipefail
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; R=$(cd "$(dirname "$0")/.." && pwd)
 mkdir "$T/bin" "$T/app"; cp "$R/install.sh" "$R/VERSION" "$R/.gitignore" "$T/app"; cd "$T/app"
 printf '#!/bin/sh\necho "$@" >> "%s/calls"\n[ "$1 $2" = "container inspect" ] && exit 1\ncase "$*" in *"up -d"*) [ -e "%s/broken" ] && exit 1; cp VERSION "%s/live";; esac\nexit 0\n' "$T" "$T" "$T" > "$T/bin/docker"
-printf '#!/bin/sh\n[ -s "%s/live" ] || exit 7\necho "{\\"ok\\":true,\\"version\\":\\"$(cat "%s/live")\\"}"\n' "$T" "$T" > "$T/bin/curl"
+printf '#!/bin/sh\n[ -s "%s/live" ] || exit 7\necho "{\\"ok\\":true,\\"version\\":\\"$(cat "%s/live")\\"$([ -e "%s/new" ] && echo ",\\"setup\\":true")}"\n' "$T" "$T" "$T" > "$T/bin/curl"
 printf '#!/bin/sh\nexec "$@"\n' > "$T/bin/sudo"; printf '#!/bin/sh\nexit 0\n' > "$T/bin/chown"; cp "$T/bin/chown" "$T/bin/tailscale"
 printf '#!/bin/sh\ntouch data/backup-drive.conf\n' > backup-drive.sh; chmod +x "$T"/bin/* backup-drive.sh; export PATH="$T/bin:$PATH"
 git init -q; git config user.email t@example.com; git config user.name t; git add -A; git commit -qm one
@@ -18,4 +18,5 @@ echo TZ=UTC > .env; run; want yes "changed settings build"; run; want no "then s
 : > "$T/live"; run; want yes "a stopped app is started"
 rm data/backup-drive.conf; run; want no "no backup drive yet: no rebuild"; [ -f data/backup-drive.conf ] && echo "ok: but it looks for the drive"
 echo 9.9.10 > VERSION; git commit -qam three; touch "$T/broken"; run; want yes "a failed build"; rm "$T/broken"; run; want yes "is tried again"
+echo ABCDE-12345 > data/setup-code.txt; touch "$T/new"; run; echo "$OUT" | grep -q ABCDE-12345 && echo "ok: shows the setup code"; rm "$T/new"; run; ! echo "$OUT" | grep -q ABCDE && echo "ok: until the first account exists"
 echo "All install checks passed"

@@ -7,3 +7,6 @@
 - After changing `install.sh`, also run `bash test/install.sh`.
 - Database changes must upgrade existing homes. See the top of `src/db.js`.
 - Never commit addresses, tokens, photos or anything from `data/`.
+- Everything about signing in lives in `src/main.js` and `src/accounts.js`. A household (`src/server.js`) only trusts who `main.js` says is asking. Never add a way for one household to name another.
+- Also run `python3 test/accounts.py` before pushing: the sign-in, invite and household screens in a browser.
+- Each household uses about 35 MB of memory. `MOST` in `src/main.js` and `mem_limit` in `docker-compose.yml` go together.

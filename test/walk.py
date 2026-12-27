@@ -28,7 +28,7 @@ class Kroger(http.server.BaseHTTPRequestHandler):
         if u.path.startswith('/products/'): return self.out({'data': next((P(x) for x in self.shelf if x[0] == u.path.split('/')[-1]), None)})
         t = q['filter.term'][0].split(); self.out({'data': [P(x) for x in self.shelf if any(w.rstrip('s') in x[1].lower() for w in t)]})
 kg = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Kroger); threading.Thread(target=kg.serve_forever, daemon=True).start()
-srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver', 'STARTER_RECIPES': '0', 'CHORE_PACK': '1', 'KROGER_URL': f'http://127.0.0.1:{kg.server_port}', 'KROGER_GAP_MS': '1'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
+srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver', 'STARTER_RECIPES': '0', 'COMMON_STORES': '0', 'CHORE_PACK': '1', 'KROGER_URL': f'http://127.0.0.1:{kg.server_port}', 'KROGER_GAP_MS': '1'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
 def api(m, p, b=None, me=''):
     r = urllib.request.Request(U + '/api' + p, method=m, data=json.dumps(b).encode() if b is not None else None, headers={'x-homechore': '1', 'x-member': me, 'content-type': 'application/json'}); return json.load(urllib.request.urlopen(r))
 def art(name, w, h, a, b):  # plain shapes stand in for photos

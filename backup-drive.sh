@@ -36,30 +36,45 @@ for s, u, m in sorted(out, reverse=True): print(u + "\t" + m)'
 }
 where() { findmnt -rn -S "UUID=$1" -o TARGET 2>/dev/null | head -1 | python3 -c 'import sys,re; print(re.sub(r"\\x([0-9a-f]{2})", lambda m: chr(int(m[1],16)), sys.stdin.read().strip()))'; }
 
-run() {
-  [ -f "$CONF" ] && [ "$(cat "$CONF")" != off ] || { echo "Nightly copies aren't set up yet. Run: ./backup-drive.sh setup"; return 1; }
-  local uuid at dir tmp day; uuid="$(cat "$CONF")"; at="$(where "$uuid" || true)"
-  # Without this check, an unplugged drive would quietly fill the server's own disk.
-  [ -n "$at" ] || { say problem "The backup drive isn't connected."; return 1; }
-  dir="$at/$NAME"; tmp="$dir/.copying"; day="$(date +%F)"
-  mkdir -p "$dir/images" 2>/dev/null && : > "$tmp" 2>/dev/null || { say problem "The backup drive can't be written to."; return 1; }
-  curl -fsS --max-time 120 "$URL/api/backup" -o "$tmp" || { rm -f "$tmp"; say problem "HomeChore didn't answer, so nothing was copied."; return 1; }
-  python3 - "$tmp" <<'P' || { rm -f "$tmp"; say problem "The copy came out damaged, so it was thrown away. The older copies are fine."; return 1; }
-import shutil, sqlite3, sys, tempfile, os
+ask() { curl -fsS --max-time 120 -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$HERE/data/backup-token")") "$URL/api/server/$1" -o "$2"; }
 # Checked on the server's own disk, because some drive formats don't allow the locks this needs.
+sound() { python3 - "$1" "$2" <<'P'
+import shutil, sqlite3, sys, tempfile, os
 t = tempfile.mkdtemp(); f = os.path.join(t, 'c.db')
 try:
-    shutil.copyfile(sys.argv[1], f); d = sqlite3.connect(f); ok = d.execute('PRAGMA integrity_check').fetchone()[0] == 'ok' and d.execute('SELECT COUNT(*) FROM members').fetchone() is not None; d.close()
+    shutil.copyfile(sys.argv[1], f); d = sqlite3.connect(f); ok = d.execute('PRAGMA integrity_check').fetchone()[0] == 'ok' and d.execute('SELECT COUNT(*) FROM ' + sys.argv[2]).fetchone() is not None; d.close()
 except Exception: ok = False
 finally: shutil.rmtree(t, ignore_errors=True)
 sys.exit(0 if ok else 1)
 P
-  mv -f "$tmp" "$dir/homechore-$day.db"
-  if [ -d "$HERE/data/images" ]; then
-    ( cd "$HERE/data/images" && for f in *; do if [ -f "$f" ] && [ ! -s "$dir/images/$f" ]; then cp -- "$f" "$dir/images/.part" && mv -f -- "$dir/images/.part" "$dir/images/$f"; fi; done ) || { say problem "The recipes and chores were copied, but some photos weren't. The drive may be full."; return 1; }
-  fi
-  # Keep the newest $KEEP days. Only files this script made can match.
-  find "$dir" -maxdepth 1 -type f -name 'homechore-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].db' | sort -r | tail -n +$((KEEP + 1)) | while IFS= read -r f; do rm -f -- "$f"; done
+}
+# Copies one database into a folder as NAME-<date>.db and keeps the newest $KEEP. Only files this script made can match.
+save() { # what to ask for, folder, name, a table it must have
+  local tmp="$2/.copying"
+  ask "$1" "$tmp" || { rm -f "$tmp"; say problem "HomeChore didn't answer, so nothing was copied."; return 1; }
+  sound "$tmp" "$4" || { rm -f "$tmp"; say problem "The copy came out damaged, so it was thrown away. The older copies are fine."; return 1; }
+  mv -f "$tmp" "$2/$3-$(date +%F).db"
+  find "$2" -maxdepth 1 -type f -name "$3-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].db" | sort -r | tail -n +$((KEEP + 1)) | while IFS= read -r f; do rm -f -- "$f"; done
+}
+run() {
+  [ -f "$CONF" ] && [ "$(cat "$CONF")" != off ] || { echo "Nightly copies aren't set up yet. Run: ./backup-drive.sh setup"; return 1; }
+  local uuid at dir to list home; uuid="$(cat "$CONF")"; at="$(where "$uuid" || true)"
+  # Without this check, an unplugged drive would quietly fill the server's own disk.
+  [ -n "$at" ] || { say problem "The backup drive isn't connected."; return 1; }
+  dir="$at/$NAME"
+  mkdir -p "$dir/images" 2>/dev/null && : > "$dir/.copying" 2>/dev/null || { say problem "The backup drive can't be written to."; return 1; }
+  rm -f "$dir/.copying"; list="$(mktemp)"
+  ask households "$list" || { rm -f "$list"; say problem "HomeChore didn't answer, so nothing was copied."; return 1; }
+  # The first household goes in the main folder, as it always has. Others get their own folder under households/.
+  while IFS= read -r home; do
+    [[ "$home" =~ ^(\.|households/[0-9a-f-]+)$ ]] || { rm -f "$list"; say problem "HomeChore sent back something unexpected, so the copy was stopped."; return 1; }
+    to="$dir"; [ "$home" = . ] || to="$dir/$home"; mkdir -p "$to/images"
+    save "backup?home=$home" "$to" homechore members || { rm -f "$list"; return 1; }
+    if [ -d "$HERE/data/$home/images" ]; then
+      ( cd "$HERE/data/$home/images" && for f in *; do if [ -f "$f" ] && [ ! -s "$to/images/$f" ]; then cp -- "$f" "$to/images/.part" && mv -f -- "$to/images/.part" "$to/images/$f"; fi; done ) || { rm -f "$list"; say problem "The recipes and chores were copied, but some photos weren't. The drive may be full."; return 1; }
+    fi
+  done < "$list"
+  rm -f "$list"; save accounts "$dir" accounts users || return 1
   sync -f "$dir" 2>/dev/null || true
   say ok "Copied to $dir" "$dir"
 }

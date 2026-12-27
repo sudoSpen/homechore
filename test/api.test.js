@@ -1,5 +1,5 @@
 import test, { after } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
-process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0';
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0'; process.env.COMMON_STORES = '0';
 const fake = krogerFake(); await new Promise(r => fake.srv.listen(0, '127.0.0.1', r)); process.env.KROGER_URL = `http://127.0.0.1:${fake.srv.address().port}`; process.env.KROGER_GAP_MS = '1'; process.env.TIMER_GRACE_MS = '1';
 const { server, tick } = await import('../src/server.js'); const { today, addDays } = await import('../src/dates.js');
 await new Promise(r => server.listening ? r() : server.once('listening', r));

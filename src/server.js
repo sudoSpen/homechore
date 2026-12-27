@@ -1,4 +1,7 @@
-import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib'; import { randomUUID as uid, createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url';
+// One household: its chores, meals, recipes and shopping. main.js runs a copy of this for each household and handles signing in.
+// Run on its own (the tests do), it serves a single home with no logins.
+import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { randomUUID as uid, createHash } from 'node:crypto'; import { parentPort } from 'node:worker_threads';
+import { Bad, VERSION, SAFE, send, json, readBody, file, appFile } from './http.js';
 import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backup, ensureAllItems } from './db.js';
 import { isDate, addDays, diffDays, today, clock, weekday, maxDate } from './dates.js';
 import { nextDue, nextTurn } from './chores.js';
@@ -15,10 +18,7 @@ import PACKS from './chore-pack.js';
 import STAND_INS from './stand-ins.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
-const VERSION = fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
-const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const J = JSON.parse, S = JSON.stringify;
-class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
 const need = (v, m) => { if (!v) throw new Bad(m); return v; };
 const text = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const long = (v, max = 5000) => String(v ?? '').trim().slice(0, max);
@@ -73,7 +73,7 @@ function state() {
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
-    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()),
+    prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()), kroger_ready: !!lent,
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore).map(c => ({ ...c, last_done: latest(c.id)?.done_on || c.done_before || null })),
@@ -91,11 +91,14 @@ function scores() {
 }
 
 // Written by backup-drive.sh, which runs on the server itself and copies everything to a separate drive.
-function driveCopy() { try { const d = JSON.parse(fs.readFileSync(path.join(DATA, 'backup-drive.json'), 'utf8')); return { ok: !!d.ok, message: String(d.message || ''), saved_at: d.saved_at || null, stale: !d.saved_at || Date.now() - d.saved_at > 3 * 864e5 }; } catch { return null; } }
+function driveCopy() { try { const d = JSON.parse(fs.readFileSync(path.join(process.env.ROOT_DATA || DATA, 'backup-drive.json'), 'utf8')); return { ok: !!d.ok, message: String(d.message || ''), saved_at: d.saved_at || null, stale: !process.env.NEW_HOME && (!d.saved_at || Date.now() - d.saved_at > 3 * 864e5) }; } catch { return null; } }
 
 /* ---------- store prices ---------- */
 const KEEP = 48 * 3600e3; // older prices aren't shown
-const link = () => setting('kroger', null);
+// The first home's key also works for the others, which only pick a store. It's never saved in their data.
+let lent = null; const shareKey = () => { if (!process.env.NEW_HOME) { const k = setting('kroger', null); parentPort?.postMessage({ kroger: k?.id ? { id: k.id, secret: k.secret } : null }); } };
+const link = () => { const k = setting('kroger', null); return !k || k.id ? k : lent ? { ...k, ...lent, lent: true } : null; };
+const saveLink = k => { if (k?.lent) { const { id, secret, lent: _, ...own } = k; k = own; } setSetting('kroger', k); shareKey(); };
 function pricesFor(i) {
   const m = link()?.loc && get('SELECT * FROM matches WHERE key=?', i.key); if (!m || m.checked_at <= Date.now() - KEEP) return {}; if (!m.price) return { shelf: { none: true } };
   const now = m.sale || m.price, n = kroger.packs(J(i.amounts), kroger.sizeOf(m.size), m.weight);
@@ -113,7 +116,7 @@ async function refreshPrices() {
       if (S(link()) !== S(k)) return; // disconnected or moved to another store meanwhile
       saveMatch(i.key, p || (old?.picked ? { id: old.product_id, name: old.name, size: old.size } : null), old?.picked); news = true; await new Promise(r => setTimeout(r, Number(process.env.KROGER_GAP_MS || 250)).unref());
     }
-  } catch (e) { if (e.kind === 'auth') setSetting('kroger', { ...k, error: e.message }); else waitUntil = Date.now() + 15 * 60e3; news = true; console.error('Store prices:', e.message); }
+  } catch (e) { if (e.kind === 'auth') saveLink({ ...k, error: e.message }); else waitUntil = Date.now() + 15 * 60e3; news = true; console.error('Store prices:', e.message); }
   finally { pricing = false; if (news) changed(); }
 }
 const krogerCall = async fn => { try { return await fn(); } catch (e) { if (e instanceof kroger.KrogerError) throw new Bad(e.message, 422); throw e; } };
@@ -175,6 +178,12 @@ function addExamples() {
   const t = today();
   const list = [['Dishes', '🍽️', 1, 'days', 1, 0], ['Water the plants', '🪴', 1, 'days', 3, 0], ['Take out the trash', '🗑️', 2, 'days', 7, 0], ['Vacuum the living room', '🧹', 3, 'days', 7, -1], ['Laundry', '🧺', 3, 'days', 4, 1], ['Clean the bathroom', '🛁', 5, 'days', 14, 2], ['Hang the picture frame', '🖼️', 4, 'none', null, null]];
   tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, due]) => insert('chores', { id: uid(), title: titleCase(title), emoji, points, repeat_type, repeat_every, mode: 'anyone', rotation: '[]', turn: null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
+}
+// Every home gets lists for these to begin with. Ones it already has are left alone, and ones it removes stay removed.
+function commonStores() {
+  if (process.env.COMMON_STORES === '0' || !activeMembers().length || setting('common_stores')) return;
+  const plain = s => s.toLowerCase().replace(/[^a-z]/g, ''), have = all('SELECT name FROM stores').map(s => plain(s.name)), n = get('SELECT COALESCE(MAX(position),0) n FROM stores').n;
+  tx(() => { ['Smith’s', 'Costco', 'Amazon'].forEach((name, i) => { if (!have.some(h => h.startsWith(plain(name)))) insert('stores', { id: uid(), name, position: n + 1 + i }); }); setSetting('common_stores', 1); });
 }
 function firstExamples() { if (activeMembers().length && !setting('examples_offered')) { setSetting('examples_offered', true); if (!get('SELECT id FROM chores')) addExamples(); } }
 function choreFields(b, old) {
@@ -306,7 +315,7 @@ function useStandIns() {
 let starting = false;
 // Safe to run again if the server restarts halfway: links already in the library, or deleted from it, are skipped.
 function loadStarters() {
-  if (process.env.STARTER_RECIPES === '0' || !activeMembers().length) return;
+  if (process.env.NEW_HOME || process.env.STARTER_RECIPES === '0' || !activeMembers().length) return;
   if (setting('starter_snacks') !== 2) tx(() => {
     if (setting('starter_snacks')) for (const t of OLD_SNACKS) run("DELETE FROM recipes WHERE title=? AND source_url='' AND favorite=0 AND tags='[\"snack\"]' AND id NOT IN (SELECT recipe_id FROM plan WHERE recipe_id IS NOT NULL)", t);
     setSetting('starter_snacks', 2); for (const r of SNACKS) if (!get('SELECT id FROM recipes WHERE title=? COLLATE NOCASE', r.title)) insert('recipes', { id: uid(), created_at: Date.now(), ...recipeFields({ ...r, tags: ['snack'] }), stand_in: r.ingredients ? 1 : 0 }); });
@@ -387,7 +396,7 @@ on('POST', '/setup', ({ b }) => {
     ensureAllItems();
     for (const n of ['Salt', 'Black Pepper', 'Olive Oil', 'Vegetable Oil']) insert('pantry', { key: keyOf(n), name: n });
   });
-  firstExamples(); loadStarters();
+  commonStores(); firstExamples(); loadStarters();
 });
 on('POST', '/members', ({ b }) => tx(() => {
   const name = need(text(b.name, 30), 'Type a name.'), same = all('SELECT * FROM members').find(m => m.name.toLowerCase() === name.toLowerCase()), before = activeMembers().map(m => m.id);
@@ -424,7 +433,7 @@ on('PATCH', '/stores/:id', ({ b, id }) => { row('stores', id); if (id === allSto
 on('DELETE', '/stores/:id', ({ id }) => tx(() => {
   row('stores', id); if (id === allStore()) throw new Bad('All Items is built in and can’t be removed.');
   run('UPDATE items SET store_id=? WHERE store_id=?', allStore(), id); run('UPDATE item_memory SET store_id=NULL WHERE store_id=?', id); run('DELETE FROM stores WHERE id=?', id);
-  if (link()?.store_id === id) setSetting('kroger', { ...link(), store_id: allStore() });
+  if (link()?.store_id === id) saveLink({ ...link(), store_id: allStore() });
 }));
 on('POST', '/pantry', ({ b }) => tx(() => {
   const name = titleCase(parseIngredient(need(text(b.name, 80), 'Type a staple.')).name), key = keyOf(name); run('INSERT OR IGNORE INTO pantry VALUES(?,?)', key, name);
@@ -478,7 +487,7 @@ on('POST', '/items/clear', ({ b }) => { b.store_id && b.store_id !== allStore() 
 on('POST', '/chores', ({ b }) => { const id = uid(); insert('chores', { id, created_at: Date.now(), ...choreFields(b) }); return { id }; });
 // Chores brought over from the old app: only lists this home hasn't answered yet, minus any already here (or deleted since).
 const packLeft = () => {
-  if (process.env.STARTER_RECIPES === '0' && !process.env.CHORE_PACK) return [];
+  if (process.env.NEW_HOME || (process.env.STARTER_RECIPES === '0' && !process.env.CHORE_PACK)) return []; // these are the first home's own chores
   const left = PACKS.slice(setting('chore_pack', 0)).flat(); if (!left.length) return left;
   const have = new Set(all('SELECT title FROM chores WHERE example=0').map(c => c.title.toLowerCase())); return left.filter(c => !have.has(c[0].toLowerCase()));
 };
@@ -606,18 +615,18 @@ on('GET', '/ingredients', ({ q }) => {
 });
 
 on('POST', '/kroger/connect', async ({ b }) => {
-  const id = need(text(b.client_id, 200), 'Paste the Client ID.').trim(), secret = need(text(b.client_secret, 300), 'Paste the Client Secret.').trim(), zip = String(b.zip || '').trim(); if (!/^\d{5}$/.test(zip)) throw new Bad('Type your 5-digit ZIP code.');
+  const borrow = lent && !b.client_id, id = borrow ? lent.id : need(text(b.client_id, 200), 'Paste the Client ID.').trim(), secret = borrow ? lent.secret : need(text(b.client_secret, 300), 'Paste the Client Secret.').trim(), zip = String(b.zip || '').trim(); if (!/^\d{5}$/.test(zip)) throw new Bad('Type your 5-digit ZIP code.');
   kroger.forget(); const list = await krogerCall(() => kroger.locations({ id, secret }, zip)); if (!list.length) throw new Bad('Kroger has no stores near that ZIP code.');
-  setSetting('kroger', { ...(link()?.id === id ? link() : {}), id, secret, zip, error: undefined }); return { stores: list };
+  saveLink({ ...(link()?.id === id ? link() : {}), id, secret, zip, error: undefined, ...(borrow ? { lent: true } : {}) }); return { stores: list };
 });
 on('POST', '/kroger/stores', async ({ b }) => { const k = link(); if (!k) throw new Bad('Connect to Kroger first.'); return { stores: await krogerCall(() => kroger.locations(k, /^\d{5}$/.test(b.zip) ? b.zip : k.zip)) }; });
 on('POST', '/kroger/store', ({ b }) => tx(() => {
   const k = link(); if (!k) throw new Bad('Connect to Kroger first.'); const loc = { id: need(text(b.id, 40), 'Pick a store.'), name: text(b.name, 120), address: text(b.address, 160) }, smiths = /smith/i.test(`${b.chain} ${b.name}`), label = smiths ? 'Smith’s' : titleCase(String(b.chain || b.name || 'Kroger').toLowerCase()).slice(0, 40);
   const norm = s => s.toLowerCase().replace(/[^a-z]/g, ''); let store = all('SELECT * FROM stores').find(s => s.id !== allStore() && (norm(s.name).startsWith(norm(label)) || norm(label).startsWith(norm(s.name))))?.id;
   if (!store) { store = uid(); insert('stores', { id: store, name: label, position: get('SELECT COALESCE(MAX(position),0)+1 n FROM stores').n }); }
-  run('UPDATE matches SET checked_at=0, price=NULL, sale=NULL'); waitUntil = 0; setSetting('kroger', { ...k, loc, store_id: store, error: undefined }); setTimeout(refreshPrices, 50).unref();
+  run('UPDATE matches SET checked_at=0, price=NULL, sale=NULL'); waitUntil = 0; saveLink({ ...k, loc, store_id: store, error: undefined }); setTimeout(refreshPrices, 50).unref();
 }));
-on('POST', '/kroger/disconnect', () => tx(() => { setSetting('kroger', null); run('DELETE FROM matches'); kroger.forget(); }));
+on('POST', '/kroger/disconnect', () => tx(() => { saveLink(null); run('DELETE FROM matches'); kroger.forget(); }));
 on('POST', '/kroger/choices', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); return { products: (await krogerCall(() => kroger.search(k, k.loc.id, need(text(b.name, 120), 'Type an item.')))).slice(0, 20).map(({ id, name, size, price, sale }) => ({ id, name, size, price, sale })) }; });
 on('POST', '/kroger/pick', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); const p = await krogerCall(() => kroger.product(k, k.loc.id, need(text(b.id, 60), 'Pick a product.'))); if (!p) throw new Bad('Smith’s doesn’t list that product anymore.'); saveMatch(need(text(b.key, 120), 'Pick an item.'), p, 1); });
 
@@ -639,28 +648,10 @@ on('POST', '/timers/:id/stop', ({ id }) => { clearTimeout(cooking.get(id)); cook
 on('POST', '/push/test', async ({ actor }) => ({ sent: await notify(member(actor).id, null, { title: 'HomeChore', body: 'Notifications work on this phone.', url: '/', tag: 'test' }) }));
 
 /* ---------- HTTP ---------- */
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml', webmanifest: 'application/manifest+json', woff2: 'font/woff2' };
-const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" };
-function send(req, res, code, body, headers = {}) {
-  const h = { ...SAFE, ...headers };
-  if (body.length > 1200 && /text|json|javascript/.test(h['content-type']) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) { body = zlib.gzipSync(body); h['content-encoding'] = 'gzip'; h.vary = 'accept-encoding'; }
-  res.writeHead(code, { ...h, 'content-length': Buffer.byteLength(body) }); res.end(req.method === 'HEAD' ? undefined : body);
-}
-const json = (req, res, code, o) => send(req, res, code, Buffer.from(S(o ?? { ok: true })), { 'content-type': 'application/json', 'cache-control': 'no-store' });
-const readBody = req => new Promise((ok, no) => {
-  let size = 0; const c = [];
-  req.on('data', d => { size += d.length; if (size > 12e6) { no(new Bad('That upload is too large.', 413)); req.destroy(); } else c.push(d); });
-  req.on('end', () => { try { const v = c.length ? J(Buffer.concat(c).toString()) : {}; if (!v || typeof v !== 'object' || Array.isArray(v)) throw 0; ok(v); } catch { no(new Bad('Invalid request.')); } }); req.on('error', no);
-});
-function file(req, res, f, cache) {
-  let body; try { body = fs.readFileSync(f); } catch { return send(req, res, 404, 'Not found', { 'content-type': 'text/plain' }); }
-  const etag = '"' + createHash('sha1').update(body).digest('hex').slice(0, 16) + '"';
-  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': cache }); return res.end(); }
-  send(req, res, 200, body, { 'content-type': TYPES[path.extname(f).slice(1)] || 'application/octet-stream', 'cache-control': cache, etag });
-}
 export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x'), p = url.pathname;
+    if (process.env.GATE && req.headers['x-gate'] !== process.env.GATE) throw new Bad('Not allowed.', 403); // only through the front door
     if (p === '/api/events' && req.method === 'GET') {
       res.writeHead(200, { ...SAFE, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write('retry: 3000\n\n');
       streams.add(res); return req.on('close', () => streams.delete(res));
@@ -679,12 +670,9 @@ export const server = http.createServer(async (req, res) => {
       }
       throw new Bad('Not found.', 404);
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, 'Not allowed', { 'content-type': 'text/plain' });
     const img = /^\/images\/([\w]+\.(?:jpg|png|webp|avif))$/.exec(p);
     if (img) return file(req, res, path.join(DATA, 'images', img[1]), 'private, max-age=31536000, immutable');
-    const rel = p === '/' ? 'index.html' : p.slice(1);
-    if (!/^[\w-]+(\.[\w-]+)+$/.test(rel)) return send(req, res, 404, 'Not found', { 'content-type': 'text/plain' });
-    file(req, res, path.join(PUBLIC, rel), 'no-cache');
+    appFile(req, res, p);
   } catch (e) {
     const known = e instanceof Bad || e instanceof ImportError; if (!known) console.error(e);
     if (!res.headersSent) json(req, res, known ? e.code || 422 : 500, { error: known ? e.message : 'Something went wrong on the server. Try again.' });
@@ -751,9 +739,10 @@ if (setting('hot_dogs') !== 1) tx(() => {
   setSetting('hot_dogs', 1);
 });
 if (setting('ai_marked') !== 1) { run("UPDATE recipes SET stand_in=1 WHERE title='Apple Slices and Peanut Butter' COLLATE NOCASE AND source_url=''"); setSetting('ai_marked', 1); }
-firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
+commonStores(); firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);
-server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
-setInterval(safeTick, 60000).unref();
-const stop = () => { for (const r of streams) r.end(); server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
+server.listen(PORT, process.env.HOST || '0.0.0.0', () => { if (!parentPort) console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); parentPort?.postMessage({ port: server.address().port }); shareKey(); safeTick(); });
+const beat = setInterval(safeTick, 60000); beat.unref();
+const stop = () => { clearInterval(beat); for (const r of streams) r.end(); server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
+parentPort?.on('message', m => { if (m.stop) stop(); if ('kroger' in m) { const was = lent?.id; lent = m.kroger; if (was !== lent?.id) { const k = setting('kroger', null); if (k && !k.id && k.error) setSetting('kroger', { ...k, error: undefined }); changed(); } } });

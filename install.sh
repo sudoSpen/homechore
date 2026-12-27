@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
+# Until someone makes the first account, show the code that proves it's you.
+code() {
+  curl -fsS -m 5 http://127.0.0.1:8090/api/health 2>/dev/null | grep -q '"setup":true' || return 0
+  echo; echo "Next: open HomeChore and make your account."; echo "Your setup code is:  $($SUDO cat data/setup-code.txt)"; echo
+}
 # Nothing to do if this exact code and settings are already installed and answering. --force rebuilds anyway.
 stamp() { local c; c=$(git rev-parse HEAD 2>/dev/null) || return 0; echo "$c $(git diff HEAD 2>/dev/null | cksum) $(cksum < .env)"; }
 VERSION=$(cat VERSION)
@@ -10,7 +15,7 @@ if [ "${1:-}" != "--force" ] && [ -f .env ] && [ -f .installed ] && [ -n "$(stam
   && curl -fsS -m 5 http://127.0.0.1:8090/api/health 2>/dev/null | grep -qF "\"version\":\"$VERSION\""; then
   echo "You're already on the most recent version of HomeChore ($VERSION)."
   [ -f data/backup-drive.conf ] || $SUDO ./backup-drive.sh setup || true # the drive may have been plugged in since
-  exit 0
+  code; exit 0
 fi
 
 command -v docker >/dev/null || { echo "Docker isn't installed on this machine. Run this on your home server."; exit 1; }
@@ -43,6 +48,7 @@ for _ in $(seq 1 40); do
     # Nightly copies to the My Book, unless they're already set up or were turned off.
     [ -f data/backup-drive.conf ] || $SUDO ./backup-drive.sh setup || true
     grep APP_URL .env | sed 's/APP_URL=/Open: /' || true
+    code
     exit 0
   fi
   printf "."; sleep 1.5

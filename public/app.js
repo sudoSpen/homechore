@@ -10,6 +10,7 @@ const I = Object.fromEntries(Object.entries({
 }).map(([k, v]) => [k, `<svg viewBox="0 0 24 24" aria-hidden="true">${v}</svg>`]));
 
 let S = store.get('state', null), me = store.get('me', null), outbox = store.get('outbox', []), online = true;
+let acct = store.get('acct', null), gate = null, known = false, pass = null; // acct: who's signed in. gate: which sign-in screen is up. pass: an invite link's code
 const ui = { tab: 'today', whose: {}, chores: 'todo', week: 0, span: store.get('span', 7), store: store.get('store', null), rq: '', rf: 'all', hist: null, scores: null, sheet: null };
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
@@ -32,10 +33,11 @@ const nameOf = id => id === me ? 'You' : esc(who(id)?.name || 'Someone');
 class Offline extends Error {}
 async function api(method, path, body, ms = 15000) {
   let r;
-  try { r = await fetch('/api' + path, { method, signal: AbortSignal.timeout(ms), headers: { 'x-homechore': '1', 'x-member': me || '', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }); }
+  try { r = await fetch('/api' + path, { method, signal: AbortSignal.timeout(ms), headers: { 'x-homechore': '1', 'x-app': '2', 'x-member': me || '', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }); }
   catch { throw new Offline("Can't reach the server. Check that Tailscale is connected."); }
   const j = await r.json().catch(() => null);
   if (!j) throw new Offline("Can't reach the server. Try again in a moment.");
+  if (r.status === 401 && !path.startsWith('/account')) { known = false; gate ||= { is: 'login' }; setTimeout(refresh); } // signed out somewhere else
   if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: r.status });
   return j;
 }
@@ -44,9 +46,9 @@ function refresh() {
   if (refreshing) { again = true; return refreshing; }
   return refreshing = (async () => {
     try {
-      do { again = false; await flush(); const s = await api('GET', '/state', null, 8000); S = s; replay(); setOnline(true); if (S.members.length) store.set('state', S); } while (again);
-      if (ui.tab === 'chores') await loadChoreTab();
-    } catch (e) { if (e instanceof Offline) setOnline(false); else toast(e.message); }
+      do { again = false; if (!known) await checkAccount(); if (gate) break; await flush(); const s = await api('GET', '/state', null, 8000); S = s; replay(); setOnline(true); if (S.members.length) store.set('state', S); } while (again);
+      if (!gate && ui.tab === 'chores') await loadChoreTab();
+    } catch (e) { if (e instanceof Offline) setOnline(false); else if (e.status !== 401) toast(e.message); }
     finally { refreshing = null; }
     render();
   })();
@@ -59,7 +61,7 @@ function setOnline(v) {
 async function flush() {
   while (outbox.length) {
     const [m, p, b] = outbox[0];
-    try { await api(m, p, b, 8000); } catch (e) { if (e instanceof Offline || e.status >= 500) throw e instanceof Offline ? e : new Offline(e.message); }
+    try { await api(m, p, b, 8000); } catch (e) { if (e.status === 401) throw e; if (e instanceof Offline || e.status >= 500) throw e instanceof Offline ? e : new Offline(e.message); }
     outbox.shift(); store.set('outbox', outbox);
   }
 }
@@ -74,6 +76,45 @@ async function act(method, path, body, done) {
   try { const r = await api(method, path, body); await refresh(); if (done) toast(done); return r; }
   catch (e) { if (e instanceof Offline) setOnline(false); toast(e.message); return null; }
 }
+
+/* ---------- signing in ---------- */
+async function checkAccount() {
+  const link = pass; let a; try { a = await api('GET', '/account', null, 8000); } catch (e) { if (e.status !== 404) throw e; acct = null; known = true; return; } // a home running without logins
+  setOnline(true); if (a.in) await enter(a); else { known = true; }
+  if (link) {
+    if (a.in) { gate = null; return void setTimeout(() => toast(`You’re already signed in as ${a.username}. To use that link, sign out and open it again.`)); }
+    try { gate = { is: 'join', ...await api('POST', '/account/invite/check', { token: link }) }; } catch (e) { if (e instanceof Offline) throw e; pass = null; gate = { is: 'login', note: e.message }; }
+  } else if (!a.in) gate = gate?.is === 'setup' && a.setup || gate?.is === 'login' && !a.setup ? gate : { is: a.setup ? 'setup' : 'login' };
+}
+async function enter(a) {
+  if (!S?.members?.some(m => m.id === a.member_id)) await forget(); // what's saved here belongs to another household
+  acct = a; me = a.member_id; store.set('acct', a); store.set('me', me); gate = null; known = true; pass = null;
+}
+// Clears this device's copy of the household. The light or dark choice stays.
+async function forget() {
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith('hc.') && k !== 'hc.theme') localStorage.removeItem(k); } catch { /* storage unavailable */ }
+  S = null; acct = null; me = null; outbox = []; timers = []; drawTimers(); Object.assign(ui, { whose: {}, hist: null, scores: null, store: null, rf: 'all', rq: '', week: 0 });
+  try { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (new URL(r.url).pathname.startsWith('/images/')) await c.delete(r); } await (await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())?.unsubscribe(); } catch { /* nothing saved */ }
+}
+const loginFields = fresh => `<label class="f">Username<input name="username" required minlength="3" maxlength="60" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>${passField('password', 'Password', fresh)}`;
+const passField = (name, label, fresh) => `<label class="f">${label}<input name="${name}" type="password" required ${fresh ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'} maxlength="200">${fresh ? '<small>At least 8 characters. A few words together works well.</small>' : ''}</label>`;
+const gateEnd = label => `<p class="err" role="alert"></p><button class="btn main wide">${label}</button></form>`;
+const nameField = '<label class="f">Your first name<input name="name" required maxlength="30" autocomplete="given-name"></label>', houseField = '<label class="f">Name your household<input name="household" required maxlength="40" placeholder="Like The Oak Street House" autocomplete="off"></label>';
+const GATES = {
+  login: g => ['Welcome home', g.note ? esc(g.note) : 'Sign in to see your household.', `<form id="login-form">${loginFields()}${gateEnd('Sign in')}<p class="soft">New here, or forgot your password? Ask the person who runs your HomeChore for a link.</p>`],
+  setup: g => !g.people ? ['Set up logins', 'HomeChore now has accounts. Type the setup code that showed on the server after the update.', `<form id="code-form"><label class="f">Setup code<input name="code" required maxlength="20" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>${gateEnd('Continue')}`]
+    : ['Make your account', g.people.length ? 'Everything you already have stays right where it is.' : 'You’ll run this HomeChore and can invite everyone else.', `<form id="first-form">${g.people.length ? `<div class="f" role="group" aria-label="Who are you">Which one is you?${picks('member_id', g.people.map(p => [p.id, p.name]), '')}</div>` : nameField}${houseField}${loginFields(1)}${gateEnd('Create account')}`],
+  join: g => g.kind === 'reset' ? ['Choose a new password', `For ${esc(g.username)}. Your other devices will need to sign in again.`, `<form id="join-form"><input type="hidden" name="username" value="${esc(g.username)}" autocomplete="username">${passField('password', 'New password', 1)}${gateEnd('Save password')}`]
+    : g.kind === 'home' ? ['Start your household', 'You get your own chores, meals, recipes and shopping lists. Nobody outside your household sees them in the app.', `<form id="join-form">${nameField}${houseField}${loginFields(1)}${gateEnd('Start household')}<p class="soft">Your information is kept on the home server of the person who invited you.</p>`]
+    : [`Join ${esc(g.household)}`, g.name ? `Hi ${esc(g.name)}! Make a login and you’re in.` : 'Make a login and you’re in.', `<form id="join-form">${g.name ? '' : nameField}${loginFields(1)}${gateEnd('Join')}`]
+};
+function drawGate() {
+  const key = JSON.stringify(gate); $('#tabs').hidden = true; if (sheet.open) closeSheet(); document.body.dataset.tab = 'today'; document.body.classList.add('out');
+  if ($('#gate')?.dataset.key === key) return; // don't wipe what's being typed
+  const [title, words, body] = GATES[gate.is](gate); $('#view').innerHTML = `<div class="welcome" id="gate"><img src="/icon-192.png" alt=""><div><h1>${title}</h1><p>${words}</p></div>${body}</div>`; $('#gate').dataset.key = key;
+}
+async function goIn(a, msg) { await enter(a); $('#view').innerHTML = ''; await refresh(); route(); listen(); if (msg) toast(msg); if (/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone) homeScreenSheet(); }
+const homeScreenSheet = () => openSheet('Put it on your Home Screen', '<ol class="steps" style="margin-bottom:18px"><li>Tap the <b>Share</b> button in Safari.</li><li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open HomeChore from the new icon and sign in once more.</li></ol><p class="soft" style="margin-bottom:18px">Reminders only work from the Home Screen icon.</p><button class="btn main wide" data-act="close">Got it</button>');
 
 /* ---------- toast and sheets ---------- */
 let toastTimer;
@@ -180,6 +221,7 @@ async function matchSheet(i) {
 }
 const krogerSheet = () => openSheet('Connect Smith’s', `<p style="margin-bottom:12px">Smith’s belongs to Kroger, which shares its prices for free. You need your own key, and it takes about five minutes.</p><ol class="steps" style="margin-bottom:18px"><li>Go to <a href="https://developer.kroger.com" target="_blank" rel="noopener">developer.kroger.com</a> and make a free account.</li><li>Open <b>Manage</b>, then <b>Apps</b>, then <b>Register</b>. The name can’t include “Kroger”. Pick <b>Production</b> as the environment.</li><li>Include the <b>Products</b> and <b>Locations</b> APIs.</li><li>Copy the Client ID and Client Secret into the boxes here. The secret is only shown once.</li></ol>
   <form id="kroger-form"><label class="f">Client ID<input name="client_id" required autocomplete="off" autocapitalize="off" spellcheck="false"></label><label class="f">Client Secret<input name="client_secret" type="password" required autocomplete="off"></label><label class="f">ZIP code<input name="zip" inputmode="numeric" pattern="\\d{5}" maxlength="5" required autocomplete="postal-code"></label><p class="err" role="alert"></p><button class="btn main wide">Find my store</button><p class="soft">These stay on your server.</p></form>`);
+const zipSheet = () => openSheet('Pick your Smith’s', `<p style="margin-bottom:12px">Prices are already connected on this server. Just find the store you shop at.</p><form id="kroger-form"><label class="f">ZIP code<input name="zip" inputmode="numeric" pattern="\\d{5}" maxlength="5" required autocomplete="postal-code"></label><p class="err" role="alert"></p><button class="btn main wide">Find my store</button></form>`);
 const storesSheet = l => openSheet('Which store do you use?', `<div class="list">${l.map(x => `<button class="li" data-act="use-store" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-chain="${esc(x.chain)}" data-address="${esc(x.address)}"><span class="grow"><span class="t">${esc(x.name)}</span><span class="soft">${esc(x.address)}</span></span>${I2('right')}</button>`).join('')}</div>`);
 
 /* ---------- screens ---------- */
@@ -263,6 +305,7 @@ function I2(k, st = '') { return I[k].replace('<svg', `<svg width="20" height="2
 
 const hello = due => { const mine = due.filter(c => isFor(c, me)).length; return mine ? `${n(mine, 'chore')} waiting for you` : S.done_today.length ? 'Look at this place shine' : 'Nothing on your plate'; };
 function render() {
+  if (gate) return drawGate(); $('#gate')?.remove(); document.body.classList.remove('out');
  if (ui.sheet?.add) drawPast();
   if (shared && S?.members.length && who(me)?.active) setTimeout(() => shared && openShared());
   if (ui.hold) { ui.dirty = true; return; } // let a finishing chore take its bow first
@@ -285,6 +328,7 @@ async function loadChoreTab() {
   try { if (ui.chores === 'history') { const h = await api('GET', '/completions'); ui.hist = h; } if (ui.chores === 'scores') ui.scores = await api('GET', '/scores'); } catch (e) { toast(e.message); }
 }
 function route() {
+  if (location.hash.startsWith('#join=')) { pass = location.hash.slice(6); history.replaceState(null, '', '/'); known = false; refresh(); }
   if (location.hash.startsWith('#import=')) { try { shared = JSON.parse(decodeURIComponent(location.hash.slice(8))); } catch { toast('That recipe didn’t come through. Try again.'); } history.replaceState(null, '', '/#recipes'); }
   const t = location.hash.slice(1); ui.tab = V[t] ? t : 'today'; closeSheet(); render(); scrollTo(0, 0);
   if (ui.tab === 'chores' && S?.members.length) loadChoreTab().then(render);
@@ -507,15 +551,16 @@ async function pushState() {
   const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); return sub && Notification.permission === 'granted' ? 'on' : Notification.permission === 'denied' ? 'denied' : 'off';
 }
 async function settingsSheet() {
-  const p = await pushState().catch(() => 'unsupported'), m = who(me), nt = m.notify, s = S.settings;
+  const [p, logins] = await Promise.all([pushState().catch(() => 'unsupported'), acct ? api('GET', '/account/people').catch(() => null) : null]); if (gate) return; ui.logins = logins; const m = who(me), loginOf = id => logins?.people.find(x => x.member_id === id), nt = m.notify, s = S.settings;
   openSheet('Settings', `
-    ${block('This device', `<div class="list"><div class="li flat">${face(me)}<span class="grow"><span class="t">${esc(m.name)}</span></span><button class="btn" data-act="switch">Switch person</button></div></div><button class="btn wide" style="margin-top:10px" data-act="photo" data-kind="me">${m.photo ? 'Change your photo' : 'Add your photo'}</button>`)}
+    ${acct ? block('Your account', `<div class="list"><div class="li flat">${face(me)}<span class="grow"><span class="t">${esc(m.name)}</span><span class="soft">${esc(acct.username)}</span></span><button class="btn" data-act="sign-out">Sign out</button></div></div><div class="row-btns" style="margin-top:10px"><button class="btn" data-act="photo" data-kind="me">${m.photo ? 'Change photo' : 'Add your photo'}</button><button class="btn" data-act="new-password">Change password</button></div>`) : block('This device', `<div class="list"><div class="li flat">${face(me)}<span class="grow"><span class="t">${esc(m.name)}</span></span><button class="btn" data-act="switch">Switch person</button></div></div><button class="btn wide" style="margin-top:10px" data-act="photo" data-kind="me">${m.photo ? 'Change your photo' : 'Add your photo'}</button>`)}
     ${block('Appearance', picks('theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']], store.get('theme', 'auto')))}
     ${block('House photo', `${s.house_photo ? `<img class="hero" src="/images/${esc(s.house_photo)}" alt="Your house">` : ''}<div class="row-btns"><button class="btn" data-act="photo" data-kind="house">${s.house_photo ? 'Change photo' : 'Add a house photo'}</button>${s.house_photo ? '<button class="btn danger" data-act="no-photo" data-kind="house">Remove photo</button>' : ''}</div>`)}
     ${block('Notifications', p === 'unsupported' ? `<p class="soft">${/iPhone|iPad/.test(navigator.userAgent) ? 'Open HomeChore from its Home Screen icon to turn these on. Safari alone can’t receive them.' : 'This browser can’t receive notifications.'}</p>` : p === 'denied' ? '<p class="soft">Notifications are blocked for HomeChore. Turn them on in your device’s notification settings.</p>' : p === 'off' ? '<button class="btn main wide" data-act="push-on">Turn on notifications</button>' : `<div class="list">${[['due', 'Chores due today'], ['done', 'Someone finishes a chore'], ['list', 'Shopping list changes'], ['thaw', 'Meat to take out of the freezer']].map(([k, l]) => `<label class="sw"><span>${l}</span><input type="checkbox" role="switch" data-notify="${k}" ${nt[k] ? 'checked' : ''}></label>`).join('')}</div><div class="row-btns" style="margin-top:10px"><button class="btn" data-act="push-test">Send a test</button><button class="btn" data-act="push-off">Turn off here</button></div>`)}
     ${block('Household', `<form><div class="two"><label class="f">Chore reminder time<input type="time" data-set="remind_at" value="${s.remind_at}"></label><label class="f">Week starts on<select data-set="week_start">${options(DAYS.map((d, i) => [String(i), d]), String(s.week_start))}</select></label></div><div class="two"><label class="f">Freezer reminder time<input type="time" data-set="thaw_at" value="${s.thaw_at}"></label><label class="f">Sent on<select data-set="thaw_lead">${options([['0', 'Same day'], ['1', 'Day before']], String(s.thaw_lead))}</select></label></div><label class="f">Days before a meal is suggested again<input type="number" inputmode="numeric" min="1" max="60" data-set="min_gap" value="${s.min_gap}"></label></form><div class="list" style="margin-top:14px"><label class="sw"><span>Shop for meals as soon as they’re planned<small class="soft" style="display:block">Snacks are always added.</small></span><input type="checkbox" role="switch" id="auto-list" ${s.auto_list ? 'checked' : ''}></label></div><button class="btn wide" style="margin-top:14px" data-act="paste-week">Paste a list of meals</button>${S.chores.some(c => c.example) ? '' : '<button class="btn wide" style="margin-top:14px" data-act="examples">Add example chores to try</button>'}`)}
     ${block('Meal suggestions', `<div class="f" role="group" aria-label="Cost">How much cost matters${picks('w_cost', [[0, 'Not at all'], [1, 'Some'], [2, 'A lot']], s.w_cost)}</div><div class="f" style="margin-top:14px" role="group" aria-label="Health">How much health matters${picks('w_health', [[0, 'Not at all'], [1, 'Some'], [2, 'A lot']], s.w_health)}<small>How often and how recently you’ve had a meal always count.</small></div>`)}
-    ${block('People', `<div class="list">${active().map(x => `<div class="li">${face(x.id)}<span class="grow t">${esc(x.name)}</span><button class="icon" data-act="ren" data-kind="members" data-id="${x.id}" aria-label="Edit ${esc(x.name)}">${I.edit}</button></div>`).join('')}</div><button class="btn wide" style="margin-top:10px" data-act="ren" data-kind="members">Add person</button>`)}
+    ${block(acct ? 'People in your household' : 'People', `${acct ? `<div class="list" style="margin-bottom:10px"><div class="li flat"><span class="grow"><span class="t">${esc(acct.household.name)}</span></span><button class="icon" data-act="name-house" aria-label="Rename your household">${I.edit}</button></div></div>` : ''}<div class="list">${active().map(x => `<div class="li">${face(x.id)}<span class="grow"><span class="t">${esc(x.name)}</span>${logins ? `<span class="soft">${loginOf(x.id) ? esc(loginOf(x.id).username) : 'No login yet'}</span>` : ''}</span>${logins && !loginOf(x.id) ? `<button class="btn" data-act="invite" data-kind="join" data-id="${x.id}">Invite</button>` : ''}<button class="icon" data-act="ren" data-kind="members" data-id="${x.id}" aria-label="Edit ${esc(x.name)}">${I.edit}</button></div>`).join('')}</div><button class="btn wide" style="margin-top:10px" data-act="ren" data-kind="members">Add person</button>${acct ? '<p class="soft" style="margin-top:8px">Kids and guests can be on the list without a login.</p>' : ''}`)}
+    ${logins?.households ? block('Other households', `<p class="soft" style="margin-bottom:10px">Each one is separate. They can’t see yours, and you can’t see theirs here.</p>${logins.households.length > 1 ? `<div class="list" style="margin-bottom:10px">${logins.households.filter(h => !h.mine).map(h => `<div class="li flat"><span class="grow"><span class="t">${esc(h.name)}</span><span class="soft">${h.users.map(u => esc(u.username)).join(', ')}</span></span></div>`).join('')}</div>` : ''}<button class="btn wide" data-act="invite" data-kind="home">Invite a new household</button><button class="btn wide" style="margin-top:10px" data-act="resets">Reset someone’s password</button>`) : ''}
     ${block('Smith’s prices', S.kroger ? `${S.kroger.error ? `<p class="err" style="margin-bottom:10px">${esc(S.kroger.error)}</p>` : ''}<p style="margin-bottom:10px">${S.kroger.store ? `Using <b>${esc(S.kroger.store.name)}</b>, ${esc(S.kroger.store.address)}. Prices refresh every day.` : 'Connected. Pick your store to start.'}</p><div class="row-btns"><button class="btn" data-act="${S.kroger.error ? 'kroger' : 'kroger-store'}">${S.kroger.error ? 'Connect again' : S.kroger.store ? 'Change store' : 'Pick store'}</button><button class="btn" data-act="kroger-off">Disconnect</button></div>` : '<p class="soft" style="margin-bottom:10px">See prices and sales on your shopping list.</p><button class="btn wide" data-act="kroger">Connect Smith’s</button>')}
     ${block('Stores', `<p class="soft" style="margin-bottom:10px">All Items always shows everything. Add the stores you want separate lists for.</p><div class="list">${S.stores.filter(x => x.id !== s.all_store).map(x => `<div class="li flat"><span class="grow"><span class="t">${esc(x.name)}</span>${s.default_store === x.id ? '<span class="soft">New items go here</span>' : ''}</span><button class="icon" data-act="ren" data-kind="stores" data-id="${x.id}" aria-label="Edit ${esc(x.name)}">${I.edit}</button></div>`).join('')}</div><button class="btn wide" style="margin-top:10px" data-act="ren" data-kind="stores">Add store</button>`)}
     ${block('Pantry Staples', `<button class="li flat list" data-act="pantry"><span class="grow"><span class="t">${n(S.pantry.length, 'staple')}</span><span class="soft">${S.pantry.length ? esc(S.pantry.slice(0, 4).join(', ')) + (S.pantry.length > 4 ? ' and more' : '') : 'Things you always have at home'}</span></span>${I2('right')}</button>`)}
@@ -615,6 +660,21 @@ const A = {
   close: goBack, retry: () => refresh(), settings: settingsSheet,
   another(e) { const l = document.createElement('label'); l.className = 'f'; l.innerHTML = 'Who else?<input name="names" maxlength="30" autocomplete="off">'; e.before(l); $('input', l).focus(); },
   'new-me': () => renameSheet('members'),
+  async 'sign-out'(e) {
+    if (!twice(e, 'Tap again to sign out')) return; try { await flush(); } catch { /* checked next */ }
+    if (outbox.length) return toast('Some shopping changes haven’t been sent yet. Connect to the server first.');
+    await pushOff(); try { await api('POST', '/account/logout', {}); } catch (x) { return toast(x.message); } es?.close(); closeSheet(); await forget(); gate = { is: 'login' }; known = true; render();
+  },
+  'new-password': () => openSheet('Change password', `<form id="pw-form"><input type="hidden" name="username" value="${esc(acct.username)}" autocomplete="username">${passField('current', 'Current password')}${passField('password', 'New password', 1)}<p class="soft">Your other devices will need to sign in again.</p>${gateEnd('Save password')}`),
+  'name-house': () => openSheet('Rename your household', `<form id="house-form"><label class="f">Name<input name="name" required maxlength="40" value="${esc(acct.household.name)}" autocomplete="off"></label>${gateEnd('Save name')}`),
+  resets: () => openSheet('Reset a password', `<p class="soft" style="margin-bottom:14px">Pick who’s locked out. You’ll get a link to send them that works once, for one day.</p>${ui.logins.households.map(h => block(esc(h.name), `<div class="list">${h.users.map(u => `<button class="li" data-act="invite" data-kind="reset" data-id="${esc(u.id)}" data-name="${esc(u.username)}"><span class="grow t">${esc(u.username)}</span>${I2('right')}</button>`).join('')}</div>`)).join('')}`),
+  async invite(e) {
+    const { kind, id, name } = e.dataset; e.disabled = true; let r; try { r = await api('POST', '/account/invites', { kind, ...(kind === 'join' ? { member_id: id } : { user_id: id }) }); } catch (x) { e.disabled = false; return toast(x.message); }
+    const url = location.origin + r.path, to = kind === 'join' ? who(id)?.name : name;
+    openSheet(kind === 'home' ? 'Invite a new household' : kind === 'reset' ? `New password for ${to}` : `Invite ${to}`, `<p style="margin-bottom:14px">${kind === 'home' ? 'Send this to one person. They’ll set up their own household and can invite their family from there.' : kind === 'reset' ? 'Send this only to them. It lets whoever opens it choose the new password.' : `Send this only to ${esc(to)}. It connects their login to the chores and points they already have.`}</p><label class="f">Link<input id="invite-link" readonly value="${esc(url)}"></label><div class="row-btns" style="margin:14px 0">${navigator.share ? `<button class="btn main" data-act="share-link">Send</button>` : ''}<button class="btn${navigator.share ? '' : ' main'}" data-act="copy-link">Copy link</button></div><p class="soft">It works once and expires in ${kind === 'reset' ? 'a day' : '7 days'}. Their phone needs to be on your Tailscale before it will open.</p>`);
+  },
+  async 'share-link'() { try { await navigator.share({ title: 'HomeChore', url: $('#invite-link').value }); } catch { /* closed without sending */ } },
+  async 'copy-link'() { const i = $('#invite-link'); try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand('copy'); } toast('Link copied'); },
   iam: e => { ui.whose = {}; me = e.dataset.id; store.set('me', me); route(); }, switch: () => { me = null; store.set('me', null); pushOff().finally(() => { closeSheet(); render(); }); },
   // Your chore or anyone's: one tap. Someone else's turn: ask who really did it.
   done(e) { const c = S.chores.find(x => x.id === e.dataset.id); if (!c) return; isFor(c, me) ? finishChore(c) : doneSheet(c); },
@@ -671,7 +731,7 @@ const A = {
   pantry: pantrySheet, async unstaple(e) { const name = e.dataset.name; if (await act('POST', '/pantry/remove', { name })) { pantryList(); toast(`${name} removed`, 'Undo', async () => { await act('POST', '/pantry', { name }); pantryList(); }); } },
   async staple(e) { const r = await act('POST', '/pantry', { name: e.dataset.name, item_id: e.dataset.id }); if (r) { closeSheet(); toast(`${r.name} is a staple now`); } },
   costs: costSheet, health: healthSheet, price: e => priceSheet(e.dataset.name, e.dataset.key), match: e => matchSheet(S.items.find(i => i.id === e.dataset.id)), async 'pick-match'(e) { if (await act('POST', '/kroger/pick', { key: e.dataset.key, id: e.dataset.id }, 'Got it')) closeSheet(); },
-  'kroger': krogerSheet, async 'kroger-store'() { try { storesSheet((await api('POST', '/kroger/stores', {}, 25000)).stores); } catch (x) { toast(x.message); } }, async 'use-store'(e) { if (await act('POST', '/kroger/store', { ...e.dataset }, 'Getting prices for your list')) closeSheet(); }, async 'kroger-off'(e) { if (twice(e, 'Tap again to disconnect') && await act('POST', '/kroger/disconnect', {}, 'Disconnected')) closeSheet(); },
+  'kroger': () => S.kroger_ready ? zipSheet() : krogerSheet(), async 'kroger-store'() { try { storesSheet((await api('POST', '/kroger/stores', {}, 25000)).stores); } catch (x) { toast(x.message); } }, async 'use-store'(e) { if (await act('POST', '/kroger/store', { ...e.dataset }, 'Getting prices for your list')) closeSheet(); }, async 'kroger-off'(e) { if (twice(e, 'Tap again to disconnect') && await act('POST', '/kroger/disconnect', {}, 'Disconnected')) closeSheet(); },
   async 'del-item'(e) { if (await act('DELETE', '/items/' + e.dataset.id, {}, 'Removed')) closeSheet(); }, clear: () => act('POST', '/items/clear', { store_id: ui.store }, 'Cleared'),
   ren: e => renameSheet(e.dataset.kind, (e.dataset.kind === 'members' ? S.members : S.stores).find(x => x.id === e.dataset.id)),
   async rm(e) { if (twice(e, 'Tap again to remove') && await act('DELETE', `/${e.dataset.kind}/${e.dataset.id}`, {}, 'Removed')) closeSheet(); }, async 'def-store'(e) { if (await act('PATCH', '/settings', { default_store: e.dataset.id || null }, 'Saved')) closeSheet(); },
@@ -689,6 +749,12 @@ document.addEventListener('click', e => { const el = e.target.closest('[data-act
 /* ---------- forms ---------- */
 const vals = f => { const d = new FormData(f), o = Object.fromEntries(d); for (const k of ['days', 'rotation', 'names', 'tags']) if (d.has(k)) o[k] = d.getAll(k); return o; };
 const F = {
+  async 'login-form'(f, v) { await goIn(await api('POST', '/account/login', v, 20000)); },
+  async 'code-form'(f, v) { const r = await api('POST', '/account/setup/check', v, 20000); gate = { is: 'setup', people: r.people }; ui.code = v.code; render(); },
+  async 'first-form'(f, v) { if (gate.people.length && !v.member_id) throw new Error('Pick which one is you.'); await goIn(await api('POST', '/account/setup', { ...v, code: ui.code }, 30000), 'Your account is ready'); },
+  async 'join-form'(f, v) { const token = pass, reset = gate.kind === 'reset'; await goIn(await api('POST', '/account/invite/accept', { ...v, token }, 30000), reset ? 'New password saved' : `Welcome to ${gate.household || v.household || 'HomeChore'}`); },
+  async 'pw-form'(f, v) { await enter(await api('POST', '/account/password', v, 20000)); listen(); return 'Password changed'; },
+  async 'house-form'(f, v) { acct = await api('POST', '/account/household', v); store.set('acct', acct); return 'Name saved'; },
   async setup(f, v) { await api('POST', '/setup', { names: v.names.filter(x => x.trim()) }); await refresh(); me = S.members[0].id; store.set('me', me); route(); },
   async 'chore-form'(f, v) {
     const map = { d1: ['days', 1], d7: ['days', 7], d14: ['days', 14], days: ['days', v.every], weekdays: ['weekdays'], weeks: ['weeks', v.weeks], months: ['months', v.months], yearly: ['months', 12], asneeded: ['asneeded'], monthly: ['monthly', v.next_due ? Number(v.next_due.slice(8)) : undefined], none: ['none'] }[v.repeat], old = S.chores.find(c => c.id === f.dataset.id);
