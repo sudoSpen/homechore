@@ -703,6 +703,11 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+// Sauces saved before there was a category for them. Only ones still marked as a plain full meal are moved.
+if (setting('sauce_tag') !== 1) tx(() => {
+  for (const r of all('SELECT id,title,tags FROM recipes WHERE deleted=0')) if (['', 'meal'].includes(J(r.tags).join()) && guessTags(r.title).join() === 'sauce') update('recipes', r.id, { tags: S(['sauce']) });
+  setSetting('sauce_tag', 1);
+});
 // Chores everyone was taking turns on now belong to everyone at once. Runs one time, so turns chosen later are kept.
 if (setting('shared_chores') !== 1) tx(() => {
   const ids = activeMembers().map(m => m.id); for (const c of all("SELECT * FROM chores WHERE mode='rotate'").map(chore)) if (ids.every(m => c.rotation.includes(m))) update('chores', c.id, { mode: 'anyone', turn: null });

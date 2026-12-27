@@ -120,3 +120,9 @@ test('optional ingredients', async () => {
   for (const l of ['1 cup walnuts', '2 eggs', '1 lb ground beef (lean)']) assert.equal(P(l).optional, undefined, l);
   eq(['1/2 cup walnuts (optional)', 'cilantro, optional', 'Optional: sour cream', 'cheese - optional', '1 cup optional raisins'].map(l => P(l).name), ['walnuts', 'cilantro', 'sour cream', 'cheese', 'optional raisins']);
 });
+test('sauces', async () => {
+  const { guessTags: g, isMeal, fits } = await import('../src/tags.js');
+  for (const t of ['BBQ Sauce', 'Homemade Marinara', 'Basil Pesto', 'Caesar Salad Dressing', 'Brown Gravy Recipe', 'Chimichurri']) eq(g(t), ['sauce'], t);
+  for (const t of ['Pasta with Vodka Sauce', 'Chicken in Peanut Sauce', 'Caesar Salad', 'Pesto Pasta', 'Honey Glazed Salmon']) assert.ok(!g(t).includes('sauce'), t);
+  eq([isMeal(['sauce']), fits.extra(['sauce'])], [false, true]);
+});
