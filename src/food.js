@@ -41,6 +41,7 @@ export function parseIngredient(raw) {
     um = base.match(UNIT_RE);
     if (um && base.length > um[0].length) { u = UNIT_OF[um[1].toLowerCase()]; s = base.slice(um[0].length); }
   }
+  if (q === null) s = s.replace(/^(?:a few|a little|a couple(?: of)?|some)\s+(?=\S)/i, '');
   let name = s.replace(/\([^)]*\)/g, ' ').replace(/\s*[,;–—]\s.*$/, '').replace(/,.*$/, '')
     .replace(/\s+(?:to taste|for (?:serving|garnish|frying|greasing|dusting|the pan).*|as needed|plus more.*|or more.*|optional)\s*$/i, '')
     .replace(/^\+\s*/, '').replace(/\s+/g, ' ').trim();

@@ -98,3 +98,9 @@ test('words that belong to a name stay in it', () => {
     ['1 cup hot water', 'water'], ['1/2 cup hot (110°F) milk', 'milk'], ['1 cup hot chicken broth', 'chicken broth'], ['2 cups hot cooked rice', 'rice'], ['4 tbsp cold butter, cubed', 'butter'], ['2 large eggs', 'eggs'], ['3 crushed garlic cloves', 'garlic cloves'], ['1 lb small red potatoes', 'red potatoes']]) eq(P(l).name, want, l);
   eq([sectionFor('hot dogs'), sectionFor('hot dog buns'), sectionFor('crushed red pepper')], ['Meat & seafood', 'Bakery', 'Spices & baking']);
 });
+test('amounts and ingredients split and join without losing anything', async () => {
+  await import('../public/ing.js'); const { splitIng: s, joinIng: j, withUnit: u } = globalThis;
+  for (const [l, a, t] of [['2 cups flour', '2 cups', 'flour'], ['1 1/2 lb chicken thighs, bone-in', '1 1/2 lb', 'chicken thighs, bone-in'], ['1 (14 oz) can black beans', '1 (14 oz) can', 'black beans'], ['½ onion', '½', 'onion'], ['1 large egg', '1', 'large egg'], ['Oil, as needed', 'As needed', 'Oil'], ['Salt to taste', '', 'Salt to taste'], ['For the sauce:', '', 'For the sauce:'], ['2% milk', '', '2% milk']]) { eq(s(l), [a, t], l); eq(j(a, t), l); }
+  eq([j('as needed', 'mustard'), j('2 cups', ''), j('', 'salt')], ['mustard, as needed', '', 'salt']); eq([u('2 tsp', 'cup'), u('', 'tbsp'), u('1/2', 'cup'), u('As needed', 'can'), u('1 1/2 lb', 'cup')], ['2 cups', '1 tbsp', '1/2 cup', '1 can', '1 1/2 cups']);
+  eq([P('mustard, as needed'), P('a few basil leaves').name], [{ q: null, u: '', name: 'mustard' }, 'basil leaves']);
+});

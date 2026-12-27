@@ -252,3 +252,6 @@ html.locked{overflow:hidden}
 .c4,.bar .c4{background:var(--p4)}.c5,.bar .c5{background:var(--p5)}.c6,.bar .c6{background:var(--p6)}.c7,.bar .c7{background:var(--p7)}
 .face.more{background:var(--tint);color:var(--rim)}.face.more svg{width:22px;height:22px}.crew .face.more{font-size:16px;background:#fff;color:#17213f}.finale .crew{flex-wrap:wrap;justify-content:center;max-width:92vw}
 .wk{display:flex;gap:10px;align-items:flex-start;margin-bottom:8px}.wk>span:first-child{width:58px;padding-top:13px;font-weight:600;font-size:15px}.wk small{display:block;margin-top:3px}.wkday{margin:16px 0 8px}
+/* Ingredients on the recipe form: amount beside name, with units under the row being filled in */
+.ings{display:grid;gap:8px;margin-bottom:10px}.ing,.inghead{display:grid;grid-template-columns:120px minmax(0,1fr) 36px;gap:7px;align-items:center}.inghead{font-size:14px;font-weight:600;color:var(--soft);margin-bottom:-4px}
+.ings .amt{padding-left:11px;padding-right:8px}.ing:has(.what:not(:placeholder-shown)) .amt::placeholder{color:transparent}.ing .icon{width:36px;height:44px}.ing .icon svg{width:18px;height:18px}.units{display:none;grid-column:1/-1;flex-wrap:wrap;gap:7px;padding-bottom:8px}.ing.on .units{display:flex}.units button{border:0;border-radius:11px;min-height:40px;padding:6px 12px;background:var(--tint);color:var(--rim);font-weight:600;font-size:15px}
