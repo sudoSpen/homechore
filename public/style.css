@@ -89,10 +89,10 @@ form{display:grid;gap:16px}label.f,.f{display:grid;gap:6px;font-weight:600;font-
 .sw input:checked{background:var(--done)}.sw input:checked::after{left:23px}.sw+.sw{border-top:1px solid var(--line)}
 .err{color:var(--late);font-weight:550}.err:empty{display:none}
 
-dialog{border:0;padding:0;color:inherit;background:var(--bg);width:100%;max-width:100%;max-height:none;margin:0;position:fixed;inset:auto 0 var(--kb,0px);border-radius:20px 20px 0 0;overflow:hidden}
+dialog{border:0;padding:0;color:inherit;background:var(--bg);width:100%;max-width:100%;max-height:none;margin:0;position:fixed;inset:auto 0 0;border-radius:20px 20px 0 0;overflow:hidden}
 dialog::backdrop{background:#0c0b0ea6}dialog[open]{display:flex;flex-direction:column;animation:up .24s cubic-bezier(.2,.8,.2,1)}
 @keyframes up{from{transform:translateY(60px)}}
-#sheet-body{overflow-y:auto;overscroll-behavior:contain;max-height:calc(100dvh - var(--top) - var(--kb,0px) - 18px);padding:0 16px calc(var(--bot) + 24px)}
+#sheet-body{overflow-y:auto;overscroll-behavior:contain;max-height:calc(100dvh - var(--top) - 18px);padding:0 16px calc(var(--bot) + 24px)}
 .sh{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;gap:8px;margin:0 -16px 14px;padding:12px 8px 8px 16px}.sh h2{flex:1;min-width:0;font-size:23px}
 #toast{position:fixed;z-index:20;left:12px;right:12px;bottom:calc(var(--tab) + var(--bot) + 12px);display:flex;justify-content:center;pointer-events:none}
 #toast div,dialog .toast{pointer-events:auto;display:flex;align-items:center;gap:14px;background:var(--ink);color:var(--bg);border-radius:13px;padding:6px 16px;min-height:48px;max-width:460px;font-weight:500;font-size:16px}
@@ -241,3 +241,8 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 .ainote .row-btns{grid-column:1/-1}.ainote b{font:700 18px/1.2 var(--head)}.ainote p{margin:4px 0 0}.ainote .btn{font-size:15px;min-height:44px;flex:1 1 130px}
 .stamp{width:112px;height:112px;color:var(--ink-stamp);transform:rotate(-13deg);animation:stamp .38s .12s cubic-bezier(.3,1.5,.5,1) backwards}.st-text{fill:currentColor;stroke:none;font:800 19.5px var(--head);letter-spacing:1.6px}
 @keyframes stamp{from{transform:rotate(9deg) scale(1.9);opacity:0}}
+
+/* Keyboard open: sit exactly in the visible strip above it */
+dialog.kb[open]{inset:auto 0;top:calc(var(--vt) + var(--vh));translate:0 -100%;max-height:none;animation:none}
+dialog.kb #sheet-body{max-height:calc(var(--vh) - 10px);padding-bottom:20px}
+html.locked{overflow:hidden}

@@ -86,12 +86,22 @@ function toast(msg, label, fn, person, extra) {
 const sheet = $('#sheet'), sheetBody = $('#sheet-body');
 function openSheet(title, html, tools = '') {
   sheetBody.innerHTML = `<div class="sh"><h2 id="sheet-title">${esc(title)}</h2>${tools}<button class="icon" data-act="close" aria-label="Close">${I.x}</button></div>${html}`;
-  sheet.setAttribute('aria-labelledby', 'sheet-title'); if (!sheet.open) sheet.showModal(); sheetBody.scrollTop = 0; ui.sheet = null;
+  sheet.setAttribute('aria-labelledby', 'sheet-title'); if (!sheet.open) { hideKeyboard(); sheet.showModal(); } document.documentElement.classList.add('locked'); sheetBody.scrollTop = 0; ui.sheet = null;
 }
-const closeSheet = () => sheet.open && sheet.close();
-sheet.addEventListener('close', () => { ui.sheet = null; document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
+// Closing also puts the keyboard away. Closing a dialog hands focus back to where it was, which could reopen it.
+const hideKeyboard = () => { const f = document.activeElement; if (f?.matches?.('input, textarea, select')) f.blur(); };
+const closeSheet = () => { if (!sheet.open) return; hideKeyboard(); sheet.close(); hideKeyboard(); };
+sheet.addEventListener('close', () => { ui.sheet = null; hideKeyboard(); sheet.classList.remove('kb'); document.documentElement.classList.remove('locked'); document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
-if (window.visualViewport) { const fit = () => sheet.style.setProperty('--kb', Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop) + 'px'); visualViewport.addEventListener('resize', fit); visualViewport.addEventListener('scroll', fit); }
+// With the keyboard up, an iPhone shrinks and slides the visible area without telling the layout.
+// Pin the sheet to what can actually be seen, so its top and the X never slide out of reach.
+if (window.visualViewport) {
+  const vv = visualViewport, fit = () => {
+    const up = sheet.open && document.documentElement.clientHeight - vv.height > 120; sheet.classList.toggle('kb', up);
+    if (up) { sheet.style.setProperty('--vt', vv.offsetTop + 'px'); sheet.style.setProperty('--vh', vv.height + 'px'); }
+  };
+  vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); sheet.addEventListener('focusin', () => setTimeout(fit, 60));
+}
 
 /* ---------- shared pieces ---------- */
 const guessFrom = (list, t, d) => { const s = String(t).toLowerCase(); for (const [re, e] of list) if (re.test(s)) return e; return d; };

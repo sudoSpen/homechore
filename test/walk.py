@@ -77,6 +77,18 @@ try:
         k = page(390, 844, color_scheme='dark'); k.goto(U); k.click('.big:has-text("Sam")')
         for t in ('today', 'chores', 'meals', 'recipes', 'shopping'): tab(k, t); shot(k, f'22-dark-{t}')
         k.locator('#tabs a[href="#chores"]').click(); k.locator('.li.card .grow').first.click(); shot(k, '23-dark-sheet'); k.click('[data-act=close]'); tab(k, 'today'); k.click('[data-act=settings]'); k.locator('.picks label', has_text='Light').click(); assert k.evaluate('document.documentElement.dataset.theme') == 'light'; k.reload(); k.wait_for_selector('.home'); assert k.evaluate('document.documentElement.dataset.theme') == 'light'
+        # an iPhone keyboard: the visible area shrinks and slides, and the X has to stay in it
+        kc = br.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True); kc.add_init_script("const v = new EventTarget(); Object.assign(v, { height: 844, offsetTop: 0, width: 390 }); Object.defineProperty(window, 'visualViewport', { value: v }); window.keyboard = (h, t) => { v.height = h; v.offsetTop = t; v.dispatchEvent(new Event('resize')); v.dispatchEvent(new Event('scroll')); };")
+        y = kc.new_page(); y.set_default_timeout(7000); y.on('pageerror', lambda e: errs.append(str(e))); y.goto(U); y.click('.big:has-text("Sam")')
+        for open_it, field in (("location.hash='chores'", '[name=notes]'), ("location.hash='recipes'", '[name=steps]')):
+            y.evaluate(open_it); y.click('[data-act=new-chore]' if 'chores' in open_it else '[data-act=new-recipe]')
+            if 'recipes' in open_it: y.click('[data-act=blank-recipe]')
+            y.focus(field)
+            for h, t in ((470, 0), (470, 210), (470, 374), (430, 120)):
+                y.evaluate(f'keyboard({h}, {t})'); y.wait_for_timeout(90); y.evaluate("document.querySelector('#sheet-body').scrollTop = 0"); x = y.locator('[data-act=close]').bounding_box(); q5 = y.locator('#sheet').bounding_box()
+                assert t <= x['y'] and x['y'] + x['height'] <= t + h, (h, t, x); assert abs(q5['y'] + q5['height'] - (t + h)) < 2, q5
+            y.screenshot(path=f'{OUT}/43-keyboard.png'); y.click('[data-act=close]'); y.evaluate('keyboard(844, 0)'); assert not y.evaluate("document.querySelector('#sheet').open") and y.evaluate("!document.activeElement.matches('input, textarea, select')")
+        y.evaluate("location.hash='shopping'"); y.wait_for_selector('#qi'); y.focus('#qi'); y.locator('.li .grow').first.evaluate('e => e.click()'); y.wait_for_selector('#item-form'); y.focus('[name=name]'); y.click('[data-act=close]'); y.wait_for_timeout(100); assert y.evaluate("!document.activeElement.matches('input, textarea, select')"), 'keyboard came back'; kc.close()
         s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.li.card', has_text='Anyone').locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0
         for g2, w in ((s, 320), (g, 390), (d, 1280), (page(1920, 1000), 1920)):
             if w == 1920: g2.goto(U); g2.click('.big:has-text("Sam")')
