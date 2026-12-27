@@ -9,6 +9,8 @@ $SUDO docker compose version >/dev/null 2>&1 || { echo "Docker Compose is missin
 # The blank page we used to test Tailscale holds the same port.
 if $SUDO docker container inspect homechore-test >/dev/null 2>&1; then echo "Removing the test page..."; $SUDO docker rm -f homechore-test >/dev/null; fi
 
+# If the folder was downloaded with sudo, hand it back to you.
+[ -w . ] || $SUDO chown -R "$(id -u):$(id -g)" .
 mkdir -p data
 $SUDO chown -R 1000:1000 data
 

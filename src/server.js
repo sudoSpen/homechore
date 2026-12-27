@@ -28,7 +28,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null) });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', '') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
 function mealHistory(t = today()) {
@@ -78,10 +78,19 @@ function addItem({ id, name, amounts = [], section, store_id, sources = [], acto
 }
 
 /* ---------- chores ---------- */
+// A starter set to try the app with. Editing one keeps it; the rest can be cleared together.
+function addExamples() {
+  const ids = activeMembers().map(m => m.id), t = today(), two = ids.length > 1;
+  const list = [['Dishes', '🍽️', 1, 'days', 1, 0, 0], ['Water the plants', '🪴', 1, 'days', 3, 0, 0], ['Take out the trash', '🗑️', 2, 'days', 7, 1, 0], ['Vacuum the living room', '🧹', 3, 'days', 7, 1, -1], ['Laundry', '🧺', 3, 'days', 4, 1, 1], ['Clean the bathroom', '🛁', 5, 'days', 14, 1, 2], ['Hang the picture frame', '🖼️', 4, 'none', null, 0, null]];
+  tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, turns, due], i) => insert('chores', { id: uid(), title, emoji, points, repeat_type, repeat_every, mode: turns && two ? 'rotate' : 'anyone', rotation: S(turns && two ? ids : []), turn: turns && two ? ids[i % ids.length] : null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
+}
+function firstExamples() { if (activeMembers().length && !setting('examples_offered')) { setSetting('examples_offered', true); if (!get('SELECT id FROM chores')) addExamples(); } }
 function choreFields(b, old) {
   const o = {};
   if (!old || has(b, 'title')) o.title = need(text(b.title, 100), 'Give the chore a name.');
   if (has(b, 'notes')) o.notes = long(b.notes, 1000);
+  if (has(b, 'emoji')) o.emoji = text(b.emoji, 16);
+  if (old?.example) o.example = 0;
   if (has(b, 'points')) o.points = int(b.points, 0, 100, 1);
   if (has(b, 'repeat_type')) o.repeat_type = ['none', 'days', 'weekdays', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
   const type = o.repeat_type ?? old?.repeat_type;
@@ -186,9 +195,10 @@ on('POST', '/setup', ({ b }) => {
     insert('stores', { id: uid(), name: 'Grocery store', position: 0 });
     for (const n of ['Salt', 'Black pepper', 'Olive oil', 'Vegetable oil']) insert('pantry', { key: keyOf(n), name: n });
   });
+  firstExamples();
 });
 on('POST', '/members', ({ b }) => { const n = get('SELECT COUNT(*) n FROM members').n; insert('members', { id: uid(), name: need(text(b.name, 30), 'Type a name.'), color: n, position: n }); });
-on('PATCH', '/members/:id', ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
+on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
 on('DELETE', '/members/:id', ({ id }) => tx(() => {
   member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
   update('members', id, { active: 0 }); run('DELETE FROM push_subs WHERE member_id=?', id);
@@ -197,7 +207,8 @@ on('DELETE', '/members/:id', ({ id }) => tx(() => {
     update('chores', c.id, rot.length > 1 ? { rotation: S(rot), turn } : { rotation: '[]', mode: 'anyone', turn: null });
   }
 }));
-on('PATCH', '/settings', ({ b }) => {
+on('PATCH', '/settings', async ({ b }) => {
+  if (has(b, 'house_data')) setSetting('house_photo', b.house_data ? await imageFrom({ image_data: b.house_data }) : '');
   if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
   if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
@@ -241,6 +252,8 @@ on('DELETE', '/items/:id', ({ id, actor }) => { const i = row('items', id); run(
 on('POST', '/items/clear', ({ b }) => { b.store_id ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
 
 on('POST', '/chores', ({ b }) => { const id = uid(); insert('chores', { id, created_at: Date.now(), ...choreFields(b) }); return { id }; });
+on('POST', '/chores/examples', () => { if (get('SELECT id FROM chores WHERE example=1 AND deleted=0')) throw new Bad('The examples are already on your list.', 409); addExamples(); });
+on('POST', '/chores/examples/clear', () => tx(() => { run('DELETE FROM completions WHERE chore_id IN (SELECT id FROM chores WHERE example=1)'); run('DELETE FROM chores WHERE example=1'); }));
 on('PATCH', '/chores/:id', ({ b, id }) => { update('chores', id, choreFields(b, row('chores', id))); });
 on('DELETE', '/chores/:id', ({ id }) => { row('chores', id); update('chores', id, { deleted: 1 }); });
 on('POST', '/chores/:id/complete', ({ b, id, actor }) => complete(id, b, actor));
@@ -381,6 +394,7 @@ export function tick(now = new Date()) {
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
 }
 const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };
+firstExamples();
 const PORT = Number(process.env.PORT || 8090);
 server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
 setInterval(safeTick, 60000).unref();

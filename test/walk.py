@@ -1,0 +1,55 @@
+"""Browser walkthrough at phone and computer sizes. Needs Python with Playwright and Pillow.
+   python3 test/walk.py [output folder]     Fails on script errors, sideways scrolling, or a broken step."""
+import subprocess, os, sys, shutil, time, json, urllib.request, tempfile
+from playwright.sync_api import sync_playwright
+from PIL import Image, ImageDraw
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'; os.makedirs(OUT, exist_ok=True)
+data = tempfile.mkdtemp(); PORT = '8099'; U = 'http://localhost:' + PORT; errs = []
+srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
+def api(m, p, b=None, me=''):
+    r = urllib.request.Request(U + '/api' + p, method=m, data=json.dumps(b).encode() if b is not None else None, headers={'x-homechore': '1', 'x-member': me, 'content-type': 'application/json'}); return json.load(urllib.request.urlopen(r))
+def art(name, w, h, a, b):  # plain shapes stand in for photos
+    im = Image.new('RGB', (w, h), a); d = ImageDraw.Draw(im); d.ellipse((w * .3, h * .2, w * .7, h * .75), fill=b); d.rectangle((0, h * .8, w, h), fill=b); im.save(f'{data}/{name}.jpg'); return f'{data}/{name}.jpg'
+try:
+    with sync_playwright() as p:
+        br = p.chromium.launch()
+        def page(w, h, **k):
+            c = br.new_context(viewport={'width': w, 'height': h}, device_scale_factor=1.5, **k); g = c.new_page(); g.set_default_timeout(7000); g.on('pageerror', lambda e: errs.append(str(e))); return g
+        def shot(g, n, t=400): g.wait_for_timeout(t); g.screenshot(path=f'{OUT}/{n}.png')
+        tab = lambda g, t: g.click(f'#tabs a[href="#{t}"]')
+        g = page(390, 844, is_mobile=True, has_touch=True); g.goto(U); g.locator('[name=names]').nth(0).fill('Sam'); g.locator('[name=names]').nth(1).fill('Riley'); g.click('#setup .main'); g.wait_for_selector('.li.card'); shot(g, '01-today-new')
+        A, B = [m['id'] for m in api('GET', '/state')['members']]; T = api('GET', '/state')['today']
+        # photos go through the same picker people use
+        g.click('[data-act=photo][data-kind=me]'); g.set_input_files('#crop-file', art('a', 900, 1300, '#7fc8f8', '#ff9f6e')); g.wait_for_selector('#cropper:not([hidden])'); g.fill('#zoom', '1.6')
+        bx = g.locator('#crop').bounding_box(); g.mouse.move(bx['x'] + 90, bx['y'] + 90); g.mouse.down(); g.mouse.move(bx['x'] + 120, bx['y'] + 150); g.mouse.up(); shot(g, '02-crop'); g.click('#photo-form .main'); g.wait_for_selector('.crew .face img')
+        g.click('.prompt [data-kind=house]'); g.set_input_files('#crop-file', art('h', 1600, 1000, '#9fd4ff', '#5a9e4b')); g.wait_for_selector('#cropper:not([hidden])'); g.click('#photo-form .main'); g.wait_for_selector('.band.photo'); assert g.locator('.prompt').count() == 0
+        r = api('POST', '/recipes', {'title': 'Sheet pan chicken fajitas', 'servings': 4, 'total_min': 35, 'ingredients': '1 1/2 lb chicken breasts\n3 bell peppers\n8 flour tortillas', 'steps': 'Slice.\nRoast.'}, A)['id']; r2 = api('POST', '/recipes', {'title': 'Baked ziti', 'servings': 8, 'favorite': True, 'ingredients': '1 lb ziti\n3 cups marinara'}, A)['id']
+        api('POST', '/plan', {'date': T, 'meal': 'dinner', 'recipe_id': r}, A); api('POST', '/plan', {'date': T, 'meal': 'lunch', 'title': 'Leftovers'}, A); shot(g, '03-today', 900)
+        # points go up one at a time
+        tab(g, 'chores'); shot(g, '04-chores'); g.click('[data-act=new-chore]'); g.fill('[name=title]', 'Feed the dog'); [g.click('[data-act=bump][data-id="1"]') for _ in range(3)]; g.click('[data-act=bump][data-id="-1"]'); assert g.input_value('[name=points]') == '3'; g.locator('.step').scroll_into_view_if_needed(); shot(g, '05-points'); g.click('#chore-form button.main'); g.wait_for_selector('text=Chore added'); g.wait_for_timeout(300)
+        c = next(c for c in api('GET', '/state')['chores'] if c['title'] == 'Feed the dog'); assert c['points'] == 3
+        # the celebration, frame by frame
+        g.locator('.li.card', has_text='Dishes').locator('.check').click(); g.wait_for_selector('#party'); [shot(g, f'06-party-{i}', t) for i, t in enumerate((90, 160, 330))]; g.wait_for_selector('#toast >> text=Dishes done'); shot(g, '07-after', 250)
+        g.click('#toast button'); g.wait_for_selector('text=Put back'); assert g.locator('.li.card', has_text='Dishes').count() == 1
+        while True:  # finish everything due and expect the big finish
+            due = [c for c in api('GET', '/state')['chores'] if c['next_due'] and c['next_due'] <= T]
+            if not due: break
+            g.locator('.li.card', has_text=due[0]['title']).locator('.check').click(); g.wait_for_selector(f'#toast >> text={due[0]["title"]} done')
+        g.wait_for_selector('.finale'); shot(g, '08-finale', 700); g.wait_for_selector('.finale', state='detached')
+        g.click('[data-act=ctab][data-id=history]'); g.click('[data-act=entry] >> nth=0'); g.wait_for_selector('#entry-form'); g.click('[data-act=unlog]'); g.wait_for_selector('.gone'); shot(g, '09-history'); g.click('[data-act=ctab][data-id=scores]'); g.wait_for_selector('.score'); shot(g, '10-scores')
+        api('POST', '/items', {'text': '2 lb chicken'}, A); api('POST', '/items', {'text': 'milk'}, A)
+        for i, t in enumerate(('meals', 'recipes', 'shopping')): tab(g, t); shot(g, f'1{i + 1}-{t}')
+        tab(g, 'today'); g.click('[data-act=settings]'); g.wait_for_selector('text=House photo'); shot(g, '14-settings'); g.click(f'[data-act=ren][data-kind=members][data-id="{B}"]'); g.wait_for_selector('.portrait'); shot(g, '15-person')
+        d = page(1280, 860); d.goto(U); shot(d, '20-who'); d.click('.big:has-text("Riley")'); d.wait_for_selector('.home')
+        for t in ('today', 'chores', 'meals', 'shopping'): tab(d, t); shot(d, f'21-desk-{t}')
+        k = page(390, 844, color_scheme='dark'); k.goto(U); k.click('.big:has-text("Sam")'); tab(k, 'chores'); shot(k, '22-dark')
+        s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0
+        for g2, w in ((s, 320), (g, 390), (d, 1280), (page(1920, 1000), 1920)):
+            if w == 1920: g2.goto(U); g2.click('.big:has-text("Sam")')
+            if w == 390: g2.click('[data-act=close]')
+            for t in ('today', 'chores', 'meals', 'recipes', 'shopping'):
+                g2.evaluate(f"location.hash='{t}'"); g2.wait_for_timeout(150); sw = g2.evaluate('document.documentElement.scrollWidth')
+                if sw > w: errs.append(f'{t} scrolls sideways at {w} ({sw})')
+        br.close()
+finally: srv.terminate(); shutil.rmtree(data, ignore_errors=True)
+print('PROBLEMS' if errs else 'All steps passed', *errs, sep='\n'); sys.exit(bool(errs))

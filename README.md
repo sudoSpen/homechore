@@ -1,6 +1,6 @@
 # HomeChore
 
-A home organization app for two (or more): chores with turns and points, a lunch and dinner plan, recipes imported from the web, and shopping lists by store and section. It runs on your own server and installs to an iPhone's Home Screen.
+A home organization app for two (or more): chores with turns, points and a proper celebration, a lunch and dinner plan, recipes imported from the web, and shopping lists by store and section. It runs on your own server and installs to an iPhone's Home Screen.
 
 ## Install or update
 
@@ -33,4 +33,6 @@ To restore:
 - `src/importer.js`: recipe import
 - `public/`: the app itself, plain HTML, CSS and JavaScript with no build step
 
-Run it locally with Node 22.13 or newer: `npm install && npm start`. Run the tests with `npm test`.
+Run it locally with Node 22.13 or newer: `npm install && npm start`. Run the tests with `npm test`, and the browser walkthrough with `python3 test/walk.py` (needs Playwright and Pillow).
+
+Database changes go in `src/db.js` as `addColumn` calls or `CREATE TABLE IF NOT EXISTS`, so existing homes upgrade on their own.

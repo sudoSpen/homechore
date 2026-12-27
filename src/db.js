@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS recipes(id TEXT PRIMARY KEY, title TEXT NOT NULL, sou
 CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY, date TEXT NOT NULL, meal TEXT NOT NULL, recipe_id TEXT REFERENCES recipes(id), title TEXT NOT NULL, servings INTEGER, listed_at INTEGER, skipped INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS plan_day ON plan(date);
 CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, member_id TEXT NOT NULL, sub TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+// Upgrades for databases made by earlier versions. Each runs once.
+const addColumn = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
+addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
+addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
 const cache = new Map();
 const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
 export const all = (sql, ...a) => st(sql).all(...a);

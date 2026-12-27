@@ -40,3 +40,11 @@ test('shopping: merge, retry, stores, memory', async () => {
 test('fill open dinners and undo', async () => { for (const n of ['A', 'B', 'C']) await api('POST', '/recipes', { title: n }); const r = await api('POST', '/plan/fill', { from: t, to: addDays(t, 6) }); assert.ok(r.ids.length >= 3); const p = (await st()).plan.filter(x => r.ids.includes(x.id)); assert.equal(new Set(p.map(x => x.recipe_id)).size, p.length); await api('POST', '/plan/undo-fill', { ids: r.ids }); });
 test('leaving keeps history and fixes turns', async () => { await api('DELETE', '/members/' + B, {}); const c = (await st()).chores.find(x => x.title === 'Trash'); assert.equal(c.mode, 'anyone'); await api('DELETE', '/members/' + A, {}, 400); });
 test('backup and paths', async () => { const r = await fetch(base + '/api/backup'); assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3'); assert.equal((await fetch(base + '/..%2fpackage.json')).status, 404); tick(); });
+test('photos, examples and upgrades', async () => {
+  const s = await st(); assert.ok(s.chores.filter(c => c.example).length >= 5, 'examples are added at setup'); const ex = s.chores.find(c => c.example && c.repeat_type === 'days');
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  await api('PATCH', '/members/' + A, { photo_data: png }); await api('PATCH', '/settings', { house_data: png }); const p = await st(); const name = p.members.find(m => m.id === A).photo; assert.match(name, /\.png$/); assert.equal(p.settings.house_photo, name); assert.equal((await fetch(base + '/images/' + name)).status, 200);
+  await api('PATCH', '/members/' + A, { photo_data: 'data:image/png;base64,AAAA' }, 400); await api('PATCH', '/members/' + A, { photo_data: '' });
+  await api('PATCH', '/chores/' + ex.id, { points: 7, emoji: '🧦' }); const other = (await st()).chores.find(c => c.example); await api('POST', `/chores/${other.id}/complete`, {});
+  await api('POST', '/chores/examples', {}, 409); await api('POST', '/chores/examples/clear', {}); const z = await st(); assert.ok(!z.chores.some(c => c.example)); assert.equal(z.chores.find(c => c.id === ex.id).points, 7); assert.ok(!(await api('GET', '/completions')).rows.some(r => r.chore_id === other.id));
+});
