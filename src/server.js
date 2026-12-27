@@ -8,6 +8,7 @@ import { importRecipe, parseShared, download, imageExt, safeUrl, ImportError } f
 import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
+import STAND_INS from './stand-ins.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
 const VERSION = fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
@@ -198,7 +199,7 @@ function recipeFields(b, old) {
   if (has(b, 'notes')) o.notes = long(b.notes);
   if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
   if (has(b, 'tags')) o.tags = S(cleanTags(b.tags)); else if (!old) o.tags = S(guessTags(o.title));
-  if (o.ingredients && o.ingredients !== '[]') o.import_error = '';
+  if (o.ingredients && o.ingredients !== '[]' && o.ingredients !== old?.ingredients) { o.import_error = ''; if (old?.stand_in) o.stand_in = 0; }
   if (has(b, 'favorite')) o.favorite = b.favorite ? 1 : 0;
   return o;
 }
@@ -234,24 +235,33 @@ async function importOne({ id, title, tags, url }) {
   if (why) console.warn(`Recipe not imported (${url}): ${why}`);
   const image = r?.image_url ? await imageFrom({ image_url: r.image_url }) : '';
   if (id) { // another try at one that only had its link
-    const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || old.ingredients !== '[]') return; if (!r?.found) return void run('UPDATE recipes SET import_error=? WHERE id=?', why, id);
-    const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {} }, old); if (old.steps === '[]') o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
-    for (const k of ['servings', 'prep_min', 'cook_min', 'total_min']) if (!old[k] && r[k]) o[k] = int(r[k], 1, 9999); return update('recipes', id, o);
+    const old = get('SELECT * FROM recipes WHERE id=? AND deleted=0', id); if (!old || (old.ingredients !== '[]' && !old.stand_in)) return; if (!r?.found) return void run('UPDATE recipes SET import_error=? WHERE id=?', why, id);
+    const o = recipeFields({ ingredients: r.ingredients, nutrition: r.nutrition || {} }, old); if (old.steps === '[]' || old.stand_in) o.steps = S(lines(r.steps)); if (!old.image && image) o.image = image;
+    for (const k of ['servings', 'prep_min', 'cook_min', 'total_min']) if ((!old[k] || old.stand_in) && r[k]) o[k] = int(r[k], 1, 9999); return update('recipes', id, o);
   }
   const name = title || r?.title || fromLink(url), o = recipeFields({ ...(r || {}), title: name, source_url: url, tags: tags || r?.tags || guessTags(name) }); insert('recipes', { id: uid(), created_at: Date.now(), ...o, image, import_error: why });
 }
 function enqueue(list) {
   if (job.done >= job.total) job.done = job.total = 0;
   job.queue.push(...list); job.total += list.length;
-  while (job.working < 2 && job.queue.length) { job.working++; (async () => { while (job.queue.length) { try { await importOne(job.queue.shift()); } catch (e) { console.error(e); } job.done++; changed(); } job.working--; if (!job.working && starting) { starting = false; setSetting('starters_loaded', true); } })(); }
+  while (job.working < 2 && job.queue.length) { job.working++; (async () => { while (job.queue.length) { try { await importOne(job.queue.shift()); } catch (e) { console.error(e); } job.done++; changed(); } job.working--; if (!job.working) { if (starting) { starting = false; setSetting('starters_loaded', true); } useStandIns(); } })(); }
 }
 // Recipes imported before health ratings existed: ask each website once, slowly, for its nutrition facts.
 async function fillNutrition() {
   if (process.env.STARTER_RECIPES === '0') return;
-  for (const { id, source_url } of all("SELECT id,source_url FROM recipes WHERE deleted=0 AND nutrition='' AND source_url<>'' AND ingredients<>'[]'")) {
+  for (const { id, source_url } of all("SELECT id,source_url FROM recipes WHERE deleted=0 AND nutrition='' AND stand_in=0 AND source_url<>'' AND ingredients<>'[]'")) {
     let n = {}; try { n = (await importRecipe(source_url)).nutrition || {}; } catch { /* the estimate from ingredients still works */ }
     run("UPDATE recipes SET nutrition=? WHERE id=? AND nutrition=''", S(n), id); changed(); await new Promise(r => setTimeout(r, 3000).unref());
   }
+}
+// Links on the notes list that couldn't be read get HomeChore's own version, clearly marked as one.
+function useStandIns() {
+  if (job.working || process.env.STARTER_RECIPES === '0') return; let n = 0;
+  for (const r of all("SELECT id,source_url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''")) {
+    const s = STAND_INS[STARTERS.find(x => sameUrl(x[2]) === sameUrl(r.source_url))?.[0]]; if (!s) continue; const [servings, prep_min, total_min, ing, steps] = s;
+    update('recipes', r.id, { servings, prep_min, total_min, ingredients: S(ing), steps: S(steps), nutrition: '{}', stand_in: 1 }); n++;
+  }
+  if (n) changed();
 }
 let starting = false;
 // Safe to run again if the server restarts halfway: links already in the library, or deleted from it, are skipped.
@@ -438,7 +448,7 @@ on('POST', '/snacks', ({ b }) => tx(() => {
 }));
 on('POST', '/recipes/parse', ({ b }) => {
   const url = b.url ? safeUrl(b.url).href : '', old = url ? all("SELECT id,title,ingredients FROM recipes WHERE deleted=0 AND source_url<>''").length && all('SELECT * FROM recipes WHERE deleted=0').find(r => r.source_url && sameUrl(r.source_url) === sameUrl(url)) : b.id ? row('recipes', b.id) : null;
-  if (old && old.ingredients !== '[]' && !b.id) return { duplicate: { id: old.id, title: old.title } };
+  if (old && old.ingredients !== '[]' && !old.stand_in && !b.id) return { duplicate: { id: old.id, title: old.title } };
   const r = parseShared({ url: url || old?.source_url || '', title: text(b.title, 300), ld: b.ld, text: String(b.text || '') });
   if (!r.found) throw new Bad('I couldn’t find a list of ingredients in that. Copy the whole page, including the word “Ingredients”.', 422);
   return { recipe: { ...r, title: old?.title || r.title || (url ? fromLink(url) : '') }, id: old?.id || null };
@@ -448,7 +458,7 @@ on('POST', '/recipes/import-list', ({ b }) => {
   const have = new Set(all("SELECT source_url FROM recipes WHERE deleted=0 AND source_url<>''").map(r => sameUrl(r.source_url))), fresh = list.filter(x => !have.has(sameUrl(x.url)));
   enqueue(fresh); return { adding: fresh.length, already: list.length - fresh.length };
 });
-on('POST', '/recipes/retry', ({ b }) => { const waiting = new Set(job.queue.map(x => x.id)), l = all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''").filter(r => (!b.id || r.id === b.id) && !waiting.has(r.id)); enqueue(l); return { trying: l.length }; });
+on('POST', '/recipes/retry', ({ b }) => { const waiting = new Set(job.queue.map(x => x.id)), l = all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND (ingredients='[]' OR stand_in=1) AND source_url<>''").filter(r => (!b.id || r.id === b.id) && !waiting.has(r.id)); enqueue(l); return { trying: l.length }; });
 on('POST', '/recipes', async ({ b }) => { const o = recipeFields(b), id = uid(); o.image = await imageFrom(b); insert('recipes', { id, created_at: Date.now(), ...o }); return { id }; });
 on('GET', '/recipes/:id', ({ id }) => recipe(id));
 on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data || (b.image_url && !row('recipes', id).image)) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
@@ -565,6 +575,7 @@ function rereadBare() {
   if (process.env.STARTER_RECIPES === '0' || setting('reader', 1) >= READER) return; setSetting('reader', READER);
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
+setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
 firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);
 server.listen(PORT, process.env.HOST || '0.0.0.0', () => { console.log(`HomeChore ${VERSION} is running on port ${server.address().port}`); safeTick(); });
