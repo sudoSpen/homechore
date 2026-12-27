@@ -642,6 +642,14 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+// Hot dogs were once saved as "Dogs", because "hot" was read as a description.
+if (setting('hot_dogs') !== 1) tx(() => {
+  for (const [bad, key] of [['dog', 'hot dog'], ['dog bun', 'hot dog bun']]) {
+    for (const i of all('SELECT id,name FROM items WHERE key=?', bad)) update('items', i.id, { key, name: `Hot ${i.name}`, section: sectionFor(key) });
+    if (!get('SELECT 1 FROM item_memory WHERE key=?', key)) run("UPDATE item_memory SET key=?, section=NULL, name=CASE WHEN name='' THEN '' ELSE 'Hot ' || name END WHERE key=?", key, bad); else run('DELETE FROM item_memory WHERE key=?', bad);
+  }
+  setSetting('hot_dogs', 1);
+});
 if (setting('ai_marked') !== 1) { run("UPDATE recipes SET stand_in=1 WHERE title='Apple Slices and Peanut Butter' COLLATE NOCASE AND source_url=''"); setSetting('ai_marked', 1); }
 firstExamples(); setTimeout(loadStarters, 3000).unref(); setTimeout(rereadBare, 8000).unref(); setTimeout(() => fillNutrition().catch(console.error), 90000).unref();
 const PORT = Number(process.env.PORT || 8090);

@@ -93,3 +93,8 @@ test('which meals need meat from the freezer', async () => {
   eq(meats(['1 lb ground beef', '2 chicken breasts']), ['ground beef', 'chicken']); eq(meats(['2 eggs'], 'Chicken-style tofu'), []);
   eq(meats([], 'Sesame Chicken'), ['chicken']); eq(meats([], 'Wings?'), ['chicken']); eq(meats([], 'Leftover chicken'), []); eq(meats([], 'Cheeseburgers'), ['ground beef']); eq(meats([], 'Pizza'), []);
 });
+test('words that belong to a name stay in it', () => {
+  for (const [l, want] of [['8 hot dogs', 'hot dogs'], ['8 hot dog buns', 'hot dog buns'], ['1 pack hot dogs', 'hot dogs'], ['hot dogs', 'hot dogs'], ['1 tbsp hot sauce', 'hot sauce'], ['1 packet hot chocolate mix', 'hot chocolate mix'], ['1 lb hot Italian sausage', 'hot Italian sausage'], ['1 cup hot fudge', 'hot fudge'], ['1 lb cold cuts', 'cold cuts'], ['1 tsp crushed red pepper', 'crushed red pepper'], ['1 lb minced beef', 'minced beef'], ['4 cubed steaks', 'cubed steaks'], ['1 box jumbo shells', 'jumbo shells'],
+    ['1 cup hot water', 'water'], ['1/2 cup hot (110°F) milk', 'milk'], ['1 cup hot chicken broth', 'chicken broth'], ['2 cups hot cooked rice', 'rice'], ['4 tbsp cold butter, cubed', 'butter'], ['2 large eggs', 'eggs'], ['3 crushed garlic cloves', 'garlic cloves'], ['1 lb small red potatoes', 'red potatoes']]) eq(P(l).name, want, l);
+  eq([sectionFor('hot dogs'), sectionFor('hot dog buns'), sectionFor('crushed red pepper')], ['Meat & seafood', 'Bakery', 'Spices & baking']);
+});
