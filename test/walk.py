@@ -28,22 +28,29 @@ try:
         # points go up one at a time
         tab(g, 'chores'); shot(g, '04-chores'); g.click('[data-act=new-chore]'); g.fill('[name=title]', 'Feed the dog'); [g.click('[data-act=bump][data-id="1"]') for _ in range(3)]; g.click('[data-act=bump][data-id="-1"]'); assert g.input_value('[name=points]') == '3'; g.locator('.step').scroll_into_view_if_needed(); shot(g, '05-points'); g.click('#chore-form button.main'); g.wait_for_selector('text=Chore added'); g.wait_for_timeout(300)
         c = next(c for c in api('GET', '/state')['chores'] if c['title'] == 'Feed the dog'); assert c['points'] == 3
+        order = [h for h in g.locator('.cols h2').all_inner_texts()]; assert order == ['Overdue', 'Today', 'Whenever', 'Tomorrow', 'Coming up'], order
         # the celebration, frame by frame
         g.locator('.li.card', has_text='Dishes').locator('.check').click(); g.wait_for_selector('#party'); [shot(g, f'06-party-{i}', t) for i, t in enumerate((90, 160, 330))]; g.wait_for_selector('#toast >> text=Dishes done'); shot(g, '07-after', 250)
         g.click('#toast button'); g.wait_for_selector('text=Put back'); assert g.locator('.li.card', has_text='Dishes').count() == 1
         while True:  # finish everything due and expect the big finish
             due = [c for c in api('GET', '/state')['chores'] if c['next_due'] and c['next_due'] <= T]
             if not due: break
-            g.locator('.li.card', has_text=due[0]['title']).locator('.check').click(); g.wait_for_selector(f'#toast >> text={due[0]["title"]} done')
+            g.locator('.li.card', has_text=due[0]['title']).locator('.check').click()
+            if due[0]['turn'] == B: g.wait_for_selector('.doers'); shot(g, '08-who'); g.click(f'[data-act=done-by][data-who="{B}"]')
+            g.wait_for_selector(f'#toast >> text={due[0]["title"]} done')
         g.wait_for_selector('.finale'); shot(g, '08-finale', 700); g.wait_for_selector('.finale', state='detached')
+        assert api('GET', '/scores')['week'][B]['points'] == 3  # Riley got credit for Riley's chore
+        g.locator('.li.card', has_text='Hang the picture').locator('.grow').click(); g.click(f'[data-act=done-by][data-who="{B}"]'); g.wait_for_selector('#toast >> text=done by Riley')
         g.click('[data-act=ctab][data-id=history]'); g.click('[data-act=entry] >> nth=0'); g.wait_for_selector('#entry-form'); g.click('[data-act=unlog]'); g.wait_for_selector('.gone'); shot(g, '09-history'); g.click('[data-act=ctab][data-id=scores]'); g.wait_for_selector('.score'); shot(g, '10-scores')
         api('POST', '/items', {'text': '2 lb chicken'}, A); api('POST', '/items', {'text': 'milk'}, A)
         for i, t in enumerate(('meals', 'recipes', 'shopping')): tab(g, t); shot(g, f'1{i + 1}-{t}')
         tab(g, 'today'); g.click('[data-act=settings]'); g.wait_for_selector('text=House photo'); shot(g, '14-settings'); g.click(f'[data-act=ren][data-kind=members][data-id="{B}"]'); g.wait_for_selector('.portrait'); shot(g, '15-person')
         d = page(1280, 860); d.goto(U); shot(d, '20-who'); d.click('.big:has-text("Riley")'); d.wait_for_selector('.home')
         for t in ('today', 'chores', 'meals', 'shopping'): tab(d, t); shot(d, f'21-desk-{t}')
-        k = page(390, 844, color_scheme='dark'); k.goto(U); k.click('.big:has-text("Sam")'); tab(k, 'chores'); shot(k, '22-dark')
-        s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0
+        k = page(390, 844, color_scheme='dark'); k.goto(U); k.click('.big:has-text("Sam")')
+        for t in ('today', 'chores', 'meals', 'recipes', 'shopping'): tab(k, t); shot(k, f'22-dark-{t}')
+        k.locator('#tabs a[href="#chores"]').click(); k.locator('.li.card .grow').first.click(); shot(k, '23-dark-sheet'); k.click('[data-act=close]'); tab(k, 'today'); k.click('[data-act=settings]'); k.locator('.picks label', has_text='Light').click(); assert k.evaluate('document.documentElement.dataset.theme') == 'light'; k.reload(); k.wait_for_selector('.home'); assert k.evaluate('document.documentElement.dataset.theme') == 'light'
+        s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.li.card', has_text='Anyone').locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0
         for g2, w in ((s, 320), (g, 390), (d, 1280), (page(1920, 1000), 1920)):
             if w == 1920: g2.goto(U); g2.click('.big:has-text("Sam")')
             if w == 390: g2.click('[data-act=close]')

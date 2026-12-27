@@ -7,9 +7,9 @@
   --head:Gabarito,ui-rounded,system-ui,sans-serif;--text:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
   --top:env(safe-area-inset-top);--bot:env(safe-area-inset-bottom);--tab:56px
 }
-@media(prefers-color-scheme:dark){:root{
-  --bg:#0f1830;--panel:#19244380;--panel:#192443;--ink:#eaf0ff;--soft:#a3b0d0;--line:#2c3a61;
-  --rim:#8ba6ff;--rim-ink:#0f1830;--tint:#26355f;--butter:#ffd769;--late:#ff9c8c;--late-bg:#4a2430;--done:#6fd39c;--p0:#8ba6ff;--p1:#f29aca;--p2:#6fd39c;--p3:#f0b45a}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;--bg:#19181b;--panel:#28262b;--ink:#f7f4f8;--soft:#b3adb8;--line:#3d3a42;
+  --rim:#9db8ff;--rim-ink:#19181b;--tint:#38353d;--butter:#ffd769;--late:#ff9c8c;--late-bg:#4b2a29;--done:#6fd39c;--p0:#9db8ff;--p1:#f29aca;--p2:#6fd39c;--p3:#f0b45a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.4 var(--text);overscroll-behavior-y:none}
@@ -90,13 +90,13 @@ form{display:grid;gap:16px}label.f,.f{display:grid;gap:6px;font-weight:600;font-
 .err{color:var(--late);font-weight:550}.err:empty{display:none}
 
 dialog{border:0;padding:0;color:inherit;background:var(--bg);width:100%;max-width:100%;max-height:none;margin:0;position:fixed;inset:auto 0 var(--kb,0px);border-radius:20px 20px 0 0;overflow:hidden}
-dialog::backdrop{background:#0a1228a6}dialog[open]{display:flex;flex-direction:column;animation:up .24s cubic-bezier(.2,.8,.2,1)}
+dialog::backdrop{background:#0c0b0ea6}dialog[open]{display:flex;flex-direction:column;animation:up .24s cubic-bezier(.2,.8,.2,1)}
 @keyframes up{from{transform:translateY(60px)}}
 #sheet-body{overflow-y:auto;overscroll-behavior:contain;max-height:calc(100dvh - var(--top) - var(--kb,0px) - 18px);padding:0 16px calc(var(--bot) + 24px)}
 .sh{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;gap:8px;margin:0 -16px 14px;padding:12px 8px 8px 16px}.sh h2{flex:1;min-width:0;font-size:23px}
 #toast{position:fixed;z-index:20;left:12px;right:12px;bottom:calc(var(--tab) + var(--bot) + 12px);display:flex;justify-content:center;pointer-events:none}
 #toast div,dialog .toast{pointer-events:auto;display:flex;align-items:center;gap:14px;background:var(--ink);color:var(--bg);border-radius:13px;padding:6px 16px;min-height:48px;max-width:460px;font-weight:500;font-size:16px}
-#toast button{min-height:40px;padding:0 12px;color:var(--butter);font-weight:700}@media(prefers-color-scheme:dark){#toast button{color:#2242b0}}
+#toast button{min-height:40px;padding:0 12px;color:var(--butter);font-weight:700}[data-theme=dark] #toast button{color:#2242b0}
 #offline{position:sticky;top:0;z-index:6;background:var(--butter);color:var(--butter-ink);text-align:center;font-size:14px;font-weight:600;padding:calc(var(--top) + 6px) 12px 6px}
 
 .pager{display:flex;align-items:center;gap:4px;margin-bottom:12px}.pager h2{flex:1;text-align:center;font-size:19px}
@@ -139,7 +139,9 @@ ol.steps li::before{content:counter(s);position:absolute;left:0;top:-1px;width:2
    Each tab has its own color, a speckled band and a scalloped edge. Soft shapes, chunky edges, things that squish. */
 :root{--band:#2f55e0;--band-ink:#fff;--edge:#ccd6ea;--deep:#172f80;
   --speck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='120'%3E%3Cg fill='%23fff' fill-opacity='.34'%3E%3Cellipse cx='14' cy='18' rx='3.500' ry='2.500'/%3E%3Ccircle cx='47' cy='41' r='1.700'/%3E%3Cellipse cx='82' cy='13' rx='2' ry='3.200'/%3E%3Ccircle cx='121' cy='34' r='2.900'/%3E%3Ccircle cx='28' cy='74' r='2.200'/%3E%3Cellipse cx='68' cy='88' rx='4' ry='2.700'/%3E%3Ccircle cx='101' cy='70' r='1.500'/%3E%3Ccircle cx='138' cy='98' r='2.300'/%3E%3Ccircle cx='9' cy='108' r='1.500'/%3E%3Ccircle cx='98' cy='110' r='2.400'/%3E%3C/g%3E%3C/svg%3E")}
-@media(prefers-color-scheme:dark){:root{--edge:#0b1226;--deep:#5670c9}}
+:root[data-theme=dark]{--edge:#0e0d10;--deep:#5f78c2}
+/* In the dark, controls take the tab's own color instead of blue everywhere. */
+[data-theme=dark] [data-tab=chores]{--rim:#ff9480;--deep:#b5503e}[data-theme=dark] [data-tab=meals]{--rim:#ffd25a;--deep:#b08a22}[data-theme=dark] [data-tab=recipes]{--rim:#ffa3cc;--deep:#b8628a}[data-theme=dark] [data-tab=shopping]{--rim:#6bdba1;--deep:#35895f}
 [data-tab=today]{--band:#2f55e0}[data-tab=chores]{--band:#d83a22}[data-tab=meals]{--band:#ffc93c;--band-ink:#3a2a00}[data-tab=recipes]{--band:#ff8fc0;--band-ink:#4a0c2b}[data-tab=shopping]{--band:#12804c}
 h1{font-size:37px;font-weight:850;letter-spacing:-.01em}h2{font-weight:750;font-size:23px}
 #view{padding-top:0}
@@ -163,7 +165,7 @@ h1{font-size:37px;font-weight:850;letter-spacing:-.01em}h2{font-weight:750;font-
 .li.card .t{font:700 18px/1.2 var(--head)}
 .blob{width:52px;height:52px;flex:none;display:grid;place-items:center;font-size:27px;line-height:1;background:var(--tile);border-radius:58% 42% 55% 45%/48% 56% 44% 52%}
 .h0{--tile:#ffd9d0}.h1{--tile:#ffe9a8}.h2{--tile:#cfdcff}.h3{--tile:#c5f0d8}.h4{--tile:#ffd3e6}.h1 .blob,.h4 .blob{border-radius:45% 55% 42% 58%/56% 46% 54% 44%}.h3 .blob{border-radius:52% 48% 60% 40%/42% 58% 46% 54%}
-@media(prefers-color-scheme:dark){.h0{--tile:#6b2f28}.h1{--tile:#64501a}.h2{--tile:#2c437f}.h3{--tile:#1d5a3c}.h4{--tile:#6b2c4b}}
+[data-theme=dark] .h0{--tile:#7a392f}[data-theme=dark] .h1{--tile:#75591a}[data-theme=dark] .h2{--tile:#3d528f}[data-theme=dark] .h3{--tile:#256846}[data-theme=dark] .h4{--tile:#7d3859}
 .li.card .check{order:9;margin:0 -7px 0 0;width:50px;height:50px}.li.card .check i{width:38px;height:38px;border-width:3px;border-color:var(--rim)}.li.card .check svg{width:23px;height:23px}
 .li.card .check.on i{background:var(--done);border-color:var(--done);animation:pop .42s cubic-bezier(.3,1.9,.5,1)}.check:active i{transform:scale(.82)}.check.sq.on i{animation:pop .3s cubic-bezier(.3,1.7,.5,1)}
 .pts{border-radius:11px;font-size:16px;font-weight:750;padding:7px 9px;transform:rotate(-3deg)}
@@ -195,3 +197,8 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 @media(min-width:900px){:root{--pr:max(36px,calc(100vw - 1308px))}#view{max-width:none;padding:0 var(--pr) 60px 36px}.band{margin:0 calc(0px - var(--pr)) 28px -36px;padding:34px var(--pr) 44px 36px}.band.photo{min-height:330px}
   #tabs{height:auto}#tabs a[aria-current]{background:var(--band);color:var(--band-ink)}#tabs a[aria-current] svg{padding:0;margin:0;background:none}#tabs a{border-radius:16px}.fly{font-size:54px}}
 @media(prefers-reduced-motion:reduce){.finale,.li.card.bye{transition:none}}
+
+/* Who did it: one tap per person */
+.doers{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:12px;margin-bottom:22px}
+.doer{display:grid;justify-items:center;gap:9px;padding:16px 8px 13px;border-radius:22px;background:var(--panel);box-shadow:0 4px 0 var(--edge);font:700 18px/1.2 var(--head);transition:transform .09s}.doer:active{transform:translateY(3px) scale(.98)}.doer .face{width:76px;height:76px;font-size:32px}.doer small{font:500 14px/1 var(--text);color:var(--soft)}
+.job{display:flex;align-items:center;gap:14px;margin-bottom:20px}.job .blob{width:64px;height:64px;font-size:34px}.job .soft{display:block}

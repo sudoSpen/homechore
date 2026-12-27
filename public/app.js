@@ -129,7 +129,7 @@ const V = {
     const seg = `<div class="seg">${[['todo', 'To do'], ['history', 'History'], ['scores', 'Scores']].map(([k, l]) => `<button data-act="ctab" data-id="${k}" aria-pressed="${ui.chores === k}">${l}</button>`).join('')}</div>`;
     let body;
     if (ui.chores === 'todo') {
-      const g = [['Overdue', c => c.next_due && c.next_due < S.today], ['Today', c => c.next_due === S.today], ['Coming up', c => c.next_due > S.today], ['Whenever', c => !c.next_due]].map(([t, f]) => [t, S.chores.filter(f)]).filter(([, l]) => l.length);
+      const g = [['Overdue', c => c.next_due && c.next_due < S.today], ['Today', c => c.next_due === S.today], ['Whenever', c => !c.next_due], ['Tomorrow', c => c.next_due === plus(S.today, 1)], ['Coming up', c => c.next_due > plus(S.today, 1)]].map(([t, f]) => [t, S.chores.filter(f)]).filter(([, l]) => l.length);
       body = g.length ? g.map(([t, l]) => block(t, `<div class="cards">${l.map(choreRow).join('')}</div>`)).join('') : `<div class="empty-note"><h2>No chores yet</h2><p>Add things like dishes, trash or laundry, and choose how often each one comes back.</p><button class="btn main" data-act="new-chore">Add a chore</button><br><button class="btn" data-act="examples">Try some examples</button></div>`;
     } else if (ui.chores === 'history') body = !ui.hist ? '<p class="soft">Loading…</p>' : !ui.hist.rows.length ? '<div class="empty-note"><h2>Nothing finished yet</h2><p>Finished chores show up here. You can fix or remove any of them.</p></div>' :
       '<p class="soft" style="margin-bottom:16px">Tap an entry to change who did it, or to remove it.</p>' + [...new Set(ui.hist.rows.map(r => r.done_on))].map(d => block(near(d), `<div class="list">${ui.hist.rows.filter(r => r.done_on === d).map(r => r.removed_at ? `<div class="li gone">${face(r.member_id)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">Removed by ${nameOf(r.removed_by).replace('You', 'you')}</span></span></div>` : `<button class="li" data-act="entry" data-id="${r.id}">${face(r.member_id)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">${nameOf(r.member_id)}${r.edited_at ? `, changed by ${nameOf(r.edited_by).replace('You', 'you')}` : r.logged_by && r.logged_by !== r.member_id ? `, logged by ${nameOf(r.logged_by).replace('You', 'you')}` : ''}</span></span>${r.points ? `<span class="pts">+${r.points}</span>` : ''}</button>`).join('')}</div>`)).join('') + (ui.hist.next ? '<button class="btn wide" data-act="more-hist">Show older</button>' : '');
@@ -196,11 +196,14 @@ function route() {
 }
 
 /* ---------- sheets ---------- */
+const doneSheet = c => openSheet('Who did it?', `<div class="job h${hue(c.id)}"><span class="blob" aria-hidden="true">${esc(jobIcon(c))}</span><span class="grow"><h3>${esc(c.title)}</h3><span class="soft">${turnText(c)}${c.points ? ', ' + n(c.points, 'point') : ''}</span></span></div>
+  <div class="doers">${[...active()].sort((a, b) => (b.id === me) - (a.id === me)).map(m => `<button class="doer" data-act="done-by" data-id="${c.id}" data-who="${m.id}">${face(m.id)}<span>${m.id === me ? 'I did it' : `${esc(m.name)} did it`}</span>${c.turn === m.id ? `<small>${m.id === me ? 'Your' : 'Their'} turn</small>` : ''}</button>`).join('')}</div>
+  ${c.notes ? `<p style="white-space:pre-wrap;margin-bottom:20px">${esc(c.notes)}</p>` : ''}
+  <div class="row-btns"><button class="btn" data-act="log" data-id="${c.id}">Done on another day</button>${c.repeat_type !== 'none' ? `<button class="btn" data-act="skip" data-id="${c.id}">Skip this time</button>` : ''}</div><button class="btn wide" style="margin-top:10px" data-act="edit-chore" data-id="${c.id}">Edit chore</button>`);
 function choreSheet(c) {
   const e = c || { title: '', notes: '', points: 1, repeat_type: 'days', repeat_every: 7, repeat_days: [], mode: 'anyone', rotation: active().map(m => m.id), turn: me, next_due: S.today };
   const rot = e.rotation?.length ? e.rotation : active().map(m => m.id);
   openSheet(c ? 'Edit chore' : 'New chore', `<form id="chore-form" data-id="${c?.id || ''}">
-    ${c ? `<div class="row-btns"><button type="button" class="btn main" data-act="log" data-id="${c.id}">Mark done…</button>${c.repeat_type !== 'none' ? `<button type="button" class="btn" data-act="skip" data-id="${c.id}">Skip this time</button>` : ''}</div>` : ''}
     <label class="f">Name<input name="title" required maxlength="100" value="${esc(e.title)}" placeholder="Take out the trash" autocomplete="off"></label>
     <label class="f">Repeats<select name="repeat">${options([['none', 'One time'], ['d1', 'Every day'], ['weekdays', 'On certain days of the week'], ['d7', 'Weekly'], ['d14', 'Every 2 weeks'], ['monthly', 'Monthly'], ['days', 'Every so many days']], e.repeat_type === 'days' ? ({ 1: 'd1', 7: 'd7', 14: 'd14' }[e.repeat_every] || 'days') : e.repeat_type)}</select><small data-show="d1 d7 d14 days">Counted from the day it was last done.</small></label>
     <label class="f" data-show="days">Days between<input name="every" type="number" inputmode="numeric" min="1" max="365" value="${e.repeat_type === 'days' ? e.repeat_every : 3}"></label>
@@ -313,6 +316,7 @@ async function settingsSheet() {
   const p = await pushState().catch(() => 'unsupported'), m = who(me), nt = m.notify, s = S.settings;
   openSheet('Settings', `
     ${block('This device', `<div class="list"><div class="li flat">${face(me)}<span class="grow"><span class="t">${esc(m.name)}</span></span><button class="btn" data-act="switch">Switch person</button></div></div><button class="btn wide" style="margin-top:10px" data-act="photo" data-kind="me">${m.photo ? 'Change your photo' : 'Add your photo'}</button>`)}
+    ${block('Appearance', picks('theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']], store.get('theme', 'auto')))}
     ${block('House photo', `${s.house_photo ? `<img class="hero" src="/images/${esc(s.house_photo)}" alt="Your house">` : ''}<div class="row-btns"><button class="btn" data-act="photo" data-kind="house">${s.house_photo ? 'Change photo' : 'Add a house photo'}</button>${s.house_photo ? '<button class="btn danger" data-act="no-photo" data-kind="house">Remove photo</button>' : ''}</div>`)}
     ${block('Notifications', p === 'unsupported' ? `<p class="soft">${/iPhone|iPad/.test(navigator.userAgent) ? 'Open HomeChore from its Home Screen icon to turn these on. Safari alone can’t receive them.' : 'This browser can’t receive notifications.'}</p>` : p === 'denied' ? '<p class="soft">Notifications are blocked for HomeChore. Turn them on in your device’s notification settings.</p>' : p === 'off' ? '<button class="btn main wide" data-act="push-on">Turn on notifications</button>' : `<div class="list">${[['due', 'Chores due today'], ['done', 'Someone finishes a chore'], ['list', 'Shopping list changes']].map(([k, l]) => `<label class="sw"><span>${l}</span><input type="checkbox" role="switch" data-notify="${k}" ${nt[k] ? 'checked' : ''}></label>`).join('')}</div><div class="row-btns" style="margin-top:10px"><button class="btn" data-act="push-test">Send a test</button><button class="btn" data-act="push-off">Turn off here</button></div>`)}
     ${block('Household', `<form><div class="two"><label class="f">Chore reminder time<input type="time" data-set="remind_at" value="${s.remind_at}"></label><label class="f">Week starts on<select data-set="week_start">${options(DAYS.map((d, i) => [String(i), d]), String(s.week_start))}</select></label></div><label class="f">Days before a meal is suggested again<input type="number" inputmode="numeric" min="1" max="60" data-set="min_gap" value="${s.min_gap}"></label></form>${S.chores.some(c => c.example) ? '' : '<button class="btn wide" style="margin-top:14px" data-act="examples">Add example chores to try</button>'}`)}
@@ -385,17 +389,17 @@ function finale() {
   const d = document.createElement('button'); d.className = 'finale'; d.setAttribute('aria-label', 'All done for today. Tap to close.'); d.innerHTML = `<span class="crew">${active().map(m => face(m.id)).join('')}</span><strong>All done<br>for today!</strong>`;
   d.onclick = () => d.remove(); document.body.append(d); setTimeout(() => d.classList.add('out'), 2500); setTimeout(() => d.remove(), 2850);
 }
-async function finishChore(e, c) {
-  const row = e.closest('.li'), before = dueChores().length; ui.hold = (ui.hold || 0) + 1; e.disabled = true; e.classList.add('on');
+async function finishChore(c, by = me) {
+  const e = $(`#view .check[data-id="${c.id}"]`) || document.createElement('button'), row = e.closest('.li') || e, before = dueChores().length; ui.hold = (ui.hold || 0) + 1; e.disabled = true; e.classList.add('on');
   let r = null, err = null;
   try {
-    r = await api('POST', `/chores/${c.id}/complete`, {});
-    const b = e.getBoundingClientRect(); confetti(b.left + b.width / 2, b.top + b.height / 2, { emoji: [jobIcon(c), '✨'] }); flyPoints(b, c.points); row.classList.add('yay');
+    r = await api('POST', `/chores/${c.id}/complete`, { member_id: by });
+    const at = e.getBoundingClientRect(), b = e.isConnected && at.top > 0 && at.bottom < innerHeight ? at : new DOMRect(innerWidth / 2, innerHeight * .5, 0, 0); confetti(b.left + b.width / 2, b.top + b.height / 2, { emoji: [jobIcon(c), '✨'] }); flyPoints(b, c.points); row.classList.add('yay');
     if (!calm.matches) { await wait(620); row.style.height = row.offsetHeight + 'px'; row.offsetHeight; row.classList.add('bye'); await wait(300); }
   } catch (x) { err = x; }
   ui.hold--; await refresh(); if (!ui.hold) render();
   if (err) { if (err instanceof Offline) setOnline(false); return toast(err.message); }
-  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done`, 'Undo', () => act('DELETE', '/completions/' + r.id, {}, 'Put back'), me);
+  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done${by === me ? '' : ` by ${who(by).name}`}`, 'Undo', () => act('DELETE', '/completions/' + r.id, {}, 'Put back'), by);
   if (before && c.next_due && c.next_due <= S.today && !dueChores().length) finale();
 }
 
@@ -404,12 +408,15 @@ const twice = (el, label) => { if (el.dataset.sure) return true; el.dataset.sure
 const A = {
   close: closeSheet, retry: () => refresh(), settings: settingsSheet,
   iam: e => { me = e.dataset.id; store.set('me', me); route(); }, switch: () => { me = null; store.set('me', null); pushOff().finally(() => { closeSheet(); render(); }); },
-  done(e) { const c = S.chores.find(x => x.id === e.dataset.id); if (c) finishChore(e, c); },
+  // Your chore or anyone's: one tap. Someone else's turn: ask who really did it.
+  done(e) { const c = S.chores.find(x => x.id === e.dataset.id); if (!c) return; c.turn && c.turn !== me ? doneSheet(c) : finishChore(c); },
+  'done-by'(e) { const c = S.chores.find(x => x.id === e.dataset.id), by = e.dataset.who; closeSheet(); if (c) finishChore(c, by); },
+  'edit-chore': e => choreSheet(S.chores.find(c => c.id === e.dataset.id)),
   bump(e) { const i = $('input', e.parentElement); i.value = Math.min(100, Math.max(0, (Number(i.value) || 0) + +e.dataset.id)); i.classList.remove('hop'); i.offsetWidth; i.classList.add('hop'); },
   examples: () => act('POST', '/chores/examples', {}, 'Examples added'), async 'clear-examples'(e) { if (twice(e, 'Tap again to clear')) act('POST', '/chores/examples/clear', {}, 'Examples cleared'); },
   photo: e => photoSheet(e.dataset.kind), async 'no-photo'(e) { const k = e.dataset.kind; if (await act('PATCH', k === 'house' ? '/settings' : '/members/' + k, k === 'house' ? { house_data: '' } : { photo_data: '' }, 'Photo removed')) settingsSheet(); },
   noprompt() { store.set('noprompt', true); render(); },
-  chore: e => choreSheet(S.chores.find(c => c.id === e.dataset.id)), 'new-chore': () => choreSheet(),
+  chore: e => doneSheet(S.chores.find(c => c.id === e.dataset.id)), 'new-chore': () => choreSheet(),
   log: e => { const c = S.chores.find(x => x.id === e.dataset.id); entrySheet({ ...c, member_id: me, done_on: S.today }, true); },
   async skip(e) { if (await act('POST', `/chores/${e.dataset.id}/skip`, {}, 'Skipped to the next time')) closeSheet(); },
   async 'del-chore'(e) { if (twice(e, 'Tap again to delete') && await act('DELETE', '/chores/' + e.dataset.id, {}, 'Chore deleted')) closeSheet(); },
@@ -486,6 +493,7 @@ document.addEventListener('submit', async e => {
 document.addEventListener('input', e => { if (e.target.id === 'rq') { ui.rq = e.target.value; render(); } if (e.target.id === 'pq') pickList(); if (e.target.id === 'zoom' && ui.crop) { const c = $('#crop'), p = ui.crop, z = +e.target.value, k = z / p.z; p.x = c.width / 2 - (c.width / 2 - p.x) * k; p.y = c.height / 2 - (c.height / 2 - p.y) * k; p.z = z; drawCrop(); } });
 document.addEventListener('change', async e => {
   const t = e.target; if (t.closest('#chore-form')) choreForm();
+  if (t.name === 'theme') { store.set('theme', t.value); applyTheme(); }
   if (t.id === 'wake') wake(t.checked);
   if (t.id === 'crop-file' && t.files[0]) loadCrop(t.files[0]).catch(() => { $('#photo-form .err').textContent = 'That photo couldn’t be read. Try another one.'; });
   if (t.id === 'pic' && t.files[0]) try { ui.photo = await shrink(t.files[0]); const p = $('#photo'); p.src = ui.photo; p.hidden = false; } catch { toast('That photo couldn’t be read. Try another one.'); }
