@@ -85,3 +85,11 @@ test('a pasted list of meals', async () => {
   eq(parseWeek('**Mon, Dec 28**\n- stir-fry\nTue: tacos\nWed 12/30 - Sunday roast\nBreakfast: eggs\nThurs\nSunday roast', '2026-12-27'), { days: [{ date: '2026-12-28', lunch: '', dinner: 'Stir-Fry' }, { date: '2026-12-29', lunch: '', dinner: 'Tacos' }, { date: '2026-12-30', lunch: '', dinner: 'Sunday Roast' }, { date: '2026-12-31', lunch: '', dinner: 'Sunday Roast' }], skipped: ['Eggs'] });
   eq(parseWeek('hello', '2026-12-27').days, []); eq(parseWeek('Wed\nsoup', '2026-12-27').days[0].date, '2026-12-30'); eq(parseWeek('Thu\nsoup', '2026-12-27').days[0].date, '2026-12-24');
 });
+test('which meals need meat from the freezer', async () => {
+  const { meats } = await import('../src/thaw.js'), one = l => meats([l]);
+  for (const l of ['2 lb boneless skinless chicken breasts', '1 whole chicken', '6 chicken thighs, bone-in', '1 lb ground chicken', '2 chicken breasts simmered in chicken broth', '3 cups cooked chicken, shredded']) eq(one(l), ['chicken'], l);
+  for (const l of ['4 cups chicken broth', '1 can cream of chicken soup', '1 whole rotisserie chicken', '2 tsp chicken bouillon', '1 can chickpeas', '1 lb ground turkey', '2 lb chuck roast', '1 tbsp chicken seasoning', '4 hamburger buns', '1 cup low-sodium chicken stock', '1 lb lean ground turkey']) eq(one(l), [], l);
+  for (const l of ['1 lb ground beef', '1.5 pounds lean ground beef (90/10)', '1 lb ground chuck']) eq(one(l), ['ground beef'], l);
+  eq(meats(['1 lb ground beef', '2 chicken breasts']), ['ground beef', 'chicken']); eq(meats(['2 eggs'], 'Chicken-style tofu'), []);
+  eq(meats([], 'Sesame Chicken'), ['chicken']); eq(meats([], 'Wings?'), ['chicken']); eq(meats([], 'Leftover chicken'), []); eq(meats([], 'Cheeseburgers'), ['ground beef']); eq(meats([], 'Pizza'), []);
+});

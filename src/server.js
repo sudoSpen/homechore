@@ -8,6 +8,7 @@ import { importRecipe, parseShared, download, imageExt, safeUrl, ImportError } f
 import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
+import { meats } from './thaw.js';
 import { parseWeek } from './week.js';
 import PACKS from './chore-pack.js';
 import STAND_INS from './stand-ins.js';
@@ -34,7 +35,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
 /* ---------- what recipes cost and how healthy they are ---------- */
@@ -79,7 +80,7 @@ function state() {
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     chore_pack: (l => l.length ? { count: l.length, who: setting('chore_people', null), ...Object.fromEntries(['A', 'B'].map(p => [p.toLowerCase(), [...new Set(l.filter(c => c[7] === p).map(c => c[0].replace(/^\{.\} /, '')))]])) } : null)(packLeft()),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
-    plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
+    plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked, ...(p.date >= t && p.meal !== 'snack' ? { meats: thawFor(p), thaw_out: p.thaw_out === p.date } : {}) }))
   };
 }
 function scores() {
@@ -282,6 +283,24 @@ function loadStarters() {
 }
 
 /* ---------- meals ---------- */
+// What a planned meal needs from the freezer. Someone's own choice for that meal comes first.
+function thawFor(p) {
+  if (p.thaw === 0) return [];
+  const found = meats(p.recipe_id ? J(get('SELECT ingredients FROM recipes WHERE id=?', p.recipe_id)?.ingredients || '[]') : [], p.title);
+  return found.length || !p.thaw ? found : ['meat'];
+}
+// Goes out at the chosen time. A meal planned later than that is caught within minutes, while there's still time to thaw.
+function thawReminders(t, now, at) {
+  const lead = setting('thaw_lead', 0), clockIn = s => +s.slice(0, 2) * 60 + +s.slice(3); if (at < clockIn(setting('thaw_at', '06:15'))) return;
+  const need = all("SELECT * FROM plan WHERE date BETWEEN ? AND ? AND meal IN ('lunch','dinner') AND skipped=0 AND thaw_sent<>date AND thaw_out<>date ORDER BY date, meal DESC", t, addDays(t, lead))
+    .filter(p => at < (p.date > t ? 21 : p.meal === 'lunch' ? 11 : 16) * 60 && now - p.created_at >= 120000).map(p => ({ ...p, meats: thawFor(p) })).filter(p => p.meats.length);
+  if (!need.length) return;
+  for (const p of need) update('plan', p.id, { thaw_sent: p.date });
+  const what = [...new Set(need.flatMap(p => p.meats))].join(' and '), when = p => p.date > t ? `tomorrow’s ${p.meal}` : p.meal === 'dinner' ? 'tonight’s dinner' : 'today’s lunch';
+  const body = `For ${need.map(p => `${when(p)}, ${p.title}`).join(', and ')}. Thaw it in the fridge${need.some(p => p.date === t) ? ', or in cold water if it’s still frozen later' : ''}.`;
+  for (const m of activeMembers()) notify(m.id, 'thaw', { title: `Take the ${what} out of the freezer`, body, url: '/#today', tag: 'thaw' });
+  return true;
+}
 const MEALS = ['lunch', 'dinner', 'snack'];
 const mainOf = (date, meal) => get('SELECT id FROM plan WHERE date=? AND meal=? AND extra=0 ORDER BY created_at LIMIT 1', date, meal)?.id || null;
 // Saves a planned meal. A side joins its main dish; a new main picks up sides that were waiting for one.
@@ -345,7 +364,7 @@ on('POST', '/members', ({ b }) => tx(() => {
   if (b.join !== false) for (const c of all("SELECT * FROM chores WHERE mode='rotate' AND deleted=0").map(chore)) if (before.every(m => c.rotation.includes(m)) && !c.rotation.includes(id)) update('chores', c.id, { rotation: S([...c.rotation, id]) });
   return { id };
 }));
-on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
+on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list', 'thaw'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
 on('DELETE', '/members/:id', ({ id }) => tx(() => {
   member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
   update('members', id, { active: 0 }); run("UPDATE chores SET mode='anyone', turn=NULL WHERE mode='fixed' AND turn=?", id); run('DELETE FROM push_subs WHERE member_id=?', id);
@@ -357,6 +376,8 @@ on('DELETE', '/members/:id', ({ id }) => tx(() => {
 on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'house_data')) setSetting('house_photo', b.house_data ? await imageFrom({ image_data: b.house_data }) : '');
   if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }
+  if (has(b, 'thaw_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.thaw_at)) throw new Bad('Pick a valid time.'); setSetting('thaw_at', b.thaw_at); }
+  if (has(b, 'thaw_lead')) setSetting('thaw_lead', int(b.thaw_lead, 0, 1, 0));
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
   if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
   if (has(b, 'default_store')) setSetting('default_store', b.default_store ? row('stores', b.default_store).id : null);
@@ -496,7 +517,7 @@ on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('
 
 on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), MEALS.includes(q.get('meal')) ? q.get('meal') : 'dinner', {}, q.get('meal') === 'snack' ? 'snack' : q.get('kind') === 'extra' ? 'extra' : 'main'));
 on('POST', '/plan', ({ b, actor }) => tx(() => { const p = planEntry(b); savePlan(p); return { id: p.id, listed: b.had ? 0 : listMeal(p, actor) }; }));
-on('PATCH', '/plan/:id', ({ b, id }) => tx(() => { const p = row('plan', id), o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; update('plan', id, o);
+on('PATCH', '/plan/:id', ({ b, id }) => tx(() => { const p = row('plan', id), o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; if (has(b, 'thaw')) o.thaw = b.thaw ? 1 : 0; update('plan', id, o);
   const where = { date: o.date || p.date, meal: o.meal || p.meal }, moved = where.date !== p.date || where.meal !== p.meal;
   if (p.extra && moved) update('plan', id, { main_id: mainOf(where.date, where.meal) });
   // Sides follow their main dish to a new day, and weren't eaten if it wasn't.
@@ -506,6 +527,7 @@ on('PATCH', '/plan/:id', ({ b, id }) => tx(() => { const p = row('plan', id), o 
 }));
 on('DELETE', '/plan/:id', ({ id }) => tx(() => { row('plan', id); return { unlisted: removeMeal(id) }; }));
 const mainAt = (date, meal) => get('SELECT * FROM plan WHERE date=? AND meal=? AND extra=0 ORDER BY created_at LIMIT 1', date, meal);
+on('POST', '/plan/thawed', ({ b }) => tx(() => { for (const id of (b.ids || []).slice(0, 20)) { const p = row('plan', String(id)); update('plan', p.id, { thaw_out: p.date }); } }));
 on('POST', '/plan/parse', ({ b }) => { const r = parseWeek(b.text, today()); if (!r.days.length) throw new Bad('I couldn’t find any days in that. Put each day on its own line, like “Monday”, with its meals under it.', 422); return r; });
 // Adds a pasted list. A meal named exactly like a saved recipe uses it. Meals already planned stay unless "replace" is on.
 on('POST', '/plan/paste', ({ b }) => tx(() => {
@@ -609,6 +631,7 @@ export function tick(now = new Date()) {
       notify(m.id, 'due', { title: mine.length === 1 ? 'Chore due today' : `${mine.length} chores due today`, body: mine.slice(0, 4).map(x => x.title).join(', ') + (mine.length > 4 ? ` and ${mine.length - 4} more` : ''), url: '/#chores', tag: 'due' });
     }
   }
+  thawReminders(t, now.getTime(), mins(c));
   if (mins(c) >= 180 && setting('backed_up_on') !== t) { setSetting('backed_up_on', t); backup(t); }
 }
 const safeTick = () => { try { tick(); } catch (e) { console.error(e); } };

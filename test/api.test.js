@@ -178,3 +178,17 @@ test('pasted meals keep what is planned unless told to replace it', async () => 
   assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']]), { added: 0, kept: 2 }); assert.deepEqual(await at('dinner'), ['Paste Test Pie']);
   assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']], true), { added: 1, kept: 1 }); assert.deepEqual(await at('dinner'), ['Soup']);
 });
+test('freezer reminders go to everyone once, at the chosen time', async () => {
+  const webpush = (await import('web-push')).default, real = webpush.sendNotification, sent = []; webpush.sendNotification = async (s, p) => { sent.push([s.endpoint, JSON.parse(p)]); };
+  const d = '2032-05-10', at = (day, hm) => new Date(`${day}T${hm}:00-06:00`), thaw = () => sent.splice(0).filter(x => x[1].tag === 'thaw'), keep = me;
+  const ms = (await st()).members.filter(m => m.active).slice(0, 2), key = Buffer.alloc(65, 4).toString('base64url'); for (const m of ms) { me = m.id; await api('POST', '/push/subscribe', { subscription: { endpoint: 'https://push.example/' + m.id, keys: { p256dh: key, auth: 'AAAAAAAAAAAAAAAAAAAAAA' } } }); } me = keep;
+  const go = async (day, hm) => { tick(at(day, hm)); await new Promise(r => setTimeout(r, 30)); return thaw(); };
+  assert.equal((await st()).members[0].notify.thaw, true, 'shows as on until someone turns it off');
+  assert.deepEqual([(await st()).settings.thaw_at, (await st()).settings.thaw_lead], ['06:15', 0]);
+  const r = (await api('POST', '/recipes', { title: 'Freezer Chili', ingredients: '1 lb ground beef\n1 can beans' })).id, id = (await api('POST', '/plan', { date: d, meal: 'dinner', recipe_id: r })).id; await api('POST', '/plan', { date: d, meal: 'lunch', title: 'Pizza' });
+  assert.equal((await go(d, '06:14')).length, 0); let n = await go(d, '06:15'); assert.deepEqual(n.map(x => x[0]).sort(), ms.map(m => 'https://push.example/' + m.id).sort()); assert.equal(n[0][1].title, 'Take the ground beef out of the freezer'); assert.match(n[0][1].body, /tonight’s dinner, Freezer Chili/); assert.doesNotMatch(n[0][1].body, /Pizza/); assert.equal((await go(d, '06:16')).length, 0, 'only once');
+  await api('PATCH', '/plan/' + id, { date: '2032-05-12' }); assert.equal((await go('2032-05-11', '09:00')).length, 0); await api('PATCH', '/settings', { thaw_lead: 1 }); assert.match((await go('2032-05-11', '09:00'))[0][1].body, /tomorrow’s dinner/); await api('PATCH', '/settings', { thaw_lead: 0 });
+  await api('PATCH', '/plan/' + id, { date: '2032-05-14' }); await api('PATCH', '/plan/' + id, { thaw: false }); assert.equal((await go('2032-05-14', '07:00')).length, 0, 'switched off'); await api('PATCH', '/plan/' + id, { thaw: true }); await api('POST', '/plan/thawed', { ids: [id] }); assert.equal((await go('2032-05-14', '07:00')).length, 0, 'already out');
+  await api('PATCH', '/plan/' + id, { date: '2032-05-15' }); assert.equal((await go('2032-05-15', '17:00')).length, 0, 'too late to help'); me = ms[0].id; await api('PATCH', '/members/' + me, { notify: { thaw: false } }); assert.equal((await go('2032-05-15', '07:00')).length, 1); me = keep;
+  webpush.sendNotification = real; for (const m of ms) { me = m.id; await api('POST', '/push/unsubscribe', { endpoint: 'https://push.example/' + m.id }); } me = keep;
+});

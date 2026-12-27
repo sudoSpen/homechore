@@ -23,6 +23,9 @@ addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'done_before', "TEXT NOT NULL DEFAULT ''"); // last done in the old app, before this one kept history
 addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('plan', 'extra', 'INTEGER NOT NULL DEFAULT 0');
+// Freezer reminders: thaw is null to decide from the ingredients, or 0/1 once someone chooses. The other two hold the
+// meal's date when the reminder went out or the meat came out, so moving the meal to another day starts over.
+addColumn('plan', 'thaw', 'INTEGER'); addColumn('plan', 'thaw_sent', "TEXT NOT NULL DEFAULT ''"); addColumn('plan', 'thaw_out', "TEXT NOT NULL DEFAULT ''");
 // Things bought before, so they can be offered again with the right store.
 if (!db.prepare('PRAGMA table_info(item_memory)').all().some(x => x.name === 'name')) {
   addColumn('item_memory', 'name', "TEXT NOT NULL DEFAULT ''"); addColumn('item_memory', 'times', 'INTEGER NOT NULL DEFAULT 0'); addColumn('item_memory', 'last_at', 'INTEGER NOT NULL DEFAULT 0');
