@@ -3,7 +3,7 @@ import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backu
 import { isDate, addDays, diffDays, today, clock, weekday } from './dates.js';
 import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
-import { suggest } from './suggest.js';
+import { suggest } from './suggest.js'; import { TAGS, isMeal, cleanTags, guessTags } from './tags.js';
 import { importRecipe, download, imageExt, safeUrl, ImportError } from './importer.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
@@ -41,15 +41,15 @@ function mealHistory(t = today()) {
 function state() {
   const t = today(), { had, planned } = mealHistory(t);
   return {
-    version: VERSION, today: t, sections: SECTIONS, push_key: publicKey, settings: settings(),
+    version: VERSION, today: t, sections: SECTIONS, tags: TAGS, push_key: publicKey, settings: settings(),
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
-    recipes: all('SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE').map(r => ({ ...r, favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
-    plan: all('SELECT * FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped }))
+    recipes: all('SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE').map(r => ({ ...r, tags: J(r.tags), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    plan: all('SELECT * FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra }))
   };
 }
 function scores() {
@@ -137,6 +137,7 @@ function recipeFields(b, old) {
   if (has(b, 'steps')) o.steps = S(lines(b.steps));
   if (has(b, 'notes')) o.notes = long(b.notes);
   if (has(b, 'meal')) o.meal = ['lunch', 'dinner', 'any'].includes(b.meal) ? b.meal : 'any';
+  if (has(b, 'tags')) o.tags = S(cleanTags(b.tags)); else if (!old) o.tags = S(guessTags(o.title));
   if (has(b, 'favorite')) o.favorite = b.favorite ? 1 : 0;
   return o;
 }
@@ -151,17 +152,18 @@ async function imageFrom(b) {
   return '';
 }
 const sameUrl = u => { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); };
-const recipe = id => { const r = row('recipes', id); const { had, planned } = mealHistory(); return { ...r, favorite: !!r.favorite, ingredients: J(r.ingredients), steps: J(r.steps), had: [...new Set(had.get(id) || [])].reverse(), planned: planned.get(id) || [] }; };
+const recipe = id => { const r = row('recipes', id); const { had, planned } = mealHistory(); return { ...r, favorite: !!r.favorite, tags: J(r.tags), ingredients: J(r.ingredients), steps: J(r.steps), had: [...new Set(had.get(id) || [])].reverse(), planned: planned.get(id) || [] }; };
 
 /* ---------- meals ---------- */
 const MEALS = ['lunch', 'dinner'];
 function planEntry(b) {
   const r = b.recipe_id ? row('recipes', b.recipe_id) : null;
-  return { id: uid(), date: day(b.date), meal: MEALS.includes(b.meal) ? b.meal : 'dinner', recipe_id: r?.id || null, title: r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), created_at: Date.now() };
+  return { id: uid(), date: day(b.date), meal: MEALS.includes(b.meal) ? b.meal : 'dinner', recipe_id: r?.id || null, title: r?.title || need(text(b.title, 120), 'Pick a recipe or type a meal.'), servings: int(b.servings, 1, 99, r?.servings || null), extra: (has(b, 'extra') ? b.extra : r && !isMeal(J(r.tags))) ? 1 : 0, created_at: Date.now() };
 }
-function suggestions(date, meal, extra = {}) {
+// Sides can come back sooner than whole dinners do.
+function suggestions(date, meal, extra = {}, sides = false) {
   const { had, planned } = mealHistory();
-  return suggest({ recipes: all('SELECT id,title,favorite,meal FROM recipes WHERE deleted=0'), had, planned, date, meal, today: today(), minGap: setting('min_gap', 7), ...extra });
+  return suggest({ recipes: all('SELECT id,title,favorite,meal,tags FROM recipes WHERE deleted=0').filter(r => isMeal(J(r.tags)) !== sides), had, planned, date, meal, today: today(), minGap: sides ? 2 : setting('min_gap', 7), ...extra });
 }
 function gather(entries) {
   const pantry = new Set(all('SELECT key FROM pantry').map(p => p.key)), map = new Map();
@@ -296,15 +298,15 @@ on('GET', '/recipes/:id', ({ id }) => recipe(id));
 on('PATCH', '/recipes/:id', async ({ b, id }) => { const o = recipeFields(b, row('recipes', id)); if (b.image_data) o.image = await imageFrom(b); update('recipes', id, o); if (o.title) run('UPDATE plan SET title=? WHERE recipe_id=?', o.title, id); });
 on('DELETE', '/recipes/:id', ({ id }) => tx(() => { row('recipes', id); update('recipes', id, { deleted: 1 }); run('DELETE FROM plan WHERE recipe_id=? AND date>?', id, today()); }));
 
-on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), q.get('meal') === 'lunch' ? 'lunch' : 'dinner'));
+on('GET', '/suggestions', ({ q }) => suggestions(day(q.get('date')), q.get('meal') === 'lunch' ? 'lunch' : 'dinner', {}, q.get('kind') === 'extra'));
 on('POST', '/plan', ({ b }) => { const p = planEntry(b); insert('plan', p); return { id: p.id }; });
-on('PATCH', '/plan/:id', ({ b, id }) => { row('plan', id); const o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; update('plan', id, o); });
+on('PATCH', '/plan/:id', ({ b, id }) => { row('plan', id); const o = {}; if (has(b, 'date')) o.date = day(b.date); if (MEALS.includes(b.meal)) o.meal = b.meal; if (has(b, 'servings')) o.servings = int(b.servings, 1, 99); if (has(b, 'skipped')) o.skipped = b.skipped ? 1 : 0; if (has(b, 'extra')) o.extra = b.extra ? 1 : 0; update('plan', id, o); });
 on('DELETE', '/plan/:id', ({ id }) => { row('plan', id); run('DELETE FROM plan WHERE id=?', id); });
 on('POST', '/plan/fill', ({ b }) => {
   const from = day(b.from) < today() ? today() : b.from, to = day(b.to); if (diffDays(to, from) > 31) throw new Bad('Plan up to a month at a time.');
   const ids = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
-    if (get("SELECT id FROM plan WHERE date=? AND meal='dinner'", d)) continue;
+    if (get("SELECT id FROM plan WHERE date=? AND meal='dinner' AND extra=0", d)) continue;
     const s = suggestions(d, 'dinner', { limit: 1 })[0]; if (!s) continue;
     const p = planEntry({ date: d, meal: 'dinner', recipe_id: s.recipe_id }); insert('plan', p); ids.push(p.id);
   }

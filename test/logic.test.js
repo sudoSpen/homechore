@@ -38,3 +38,4 @@ test('recipe pages', () => {
   eq(parseRecipe('<title>Nope</title>', 'https://e.com').found, false); eq(minutes('PT90M'), 90);
 });
 test('private addresses are blocked', () => { for (const ip of ['192.168.1.1', '127.0.0.1', '100.100.1.1', '::1', '::ffff:10.0.0.1']) eq(isPrivate(ip), true, ip); eq(isPrivate('8.8.8.8'), false); });
+test('recipe type guesses', async () => { const { guessTags } = await import('../src/tags.js'); for (const [a, want, c] of [['Caesar Salad', 'side,salad'], ['Chicken Taco Salad', 'meal,salad'], ['Chocolate Chip Cookies', 'dessert'], ['Chicken Pot Pie', 'meal'], ['Shepherd\u2019s Pie', 'meal'], ['Garlic Bread', 'bread'], ['Spinach Artichoke Dip', 'appetizer'], ['White Chicken Chili', 'meal,soup'], ['Baked Ziti', 'meal'], ['Honey Carrots', 'side', 'Side Dish'], ['Egg Roll in a Bowl', 'meal'], ['French Dip Sandwiches', 'meal']]) eq(guessTags(a, c).join(), want, a); });

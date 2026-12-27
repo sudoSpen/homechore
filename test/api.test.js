@@ -48,3 +48,11 @@ test('photos, examples and upgrades', async () => {
   await api('PATCH', '/chores/' + ex.id, { points: 7, emoji: '🧦' }); const other = (await st()).chores.find(c => c.example); await api('POST', `/chores/${other.id}/complete`, {});
   await api('POST', '/chores/examples', {}, 409); await api('POST', '/chores/examples/clear', {}); const z = await st(); assert.ok(!z.chores.some(c => c.example)); assert.equal(z.chores.find(c => c.id === ex.id).points, 7); assert.ok(!(await api('GET', '/completions')).rows.some(r => r.chore_id === other.id));
 });
+test('sides are kept out of meal suggestions but can join a meal', async () => {
+  const main = (await api('POST', '/recipes', { title: 'Pot roast', tags: ['main', 'nonsense'] })).id, side = (await api('POST', '/recipes', { title: 'Green beans', tags: ['side'] })).id, day = addDays(t, 40);
+  assert.deepEqual((await api('GET', '/recipes/' + main)).tags, ['main']);
+  const ids = async k => (await api('GET', `/suggestions?date=${day}&meal=dinner${k}`)).map(x => x.recipe_id);
+  let m = await ids(''), x = await ids('&kind=extra'); assert.ok(m.includes(main) && !m.includes(side)); assert.ok(x.includes(side) && !x.includes(main));
+  await api('POST', '/plan', { date: day, meal: 'dinner', recipe_id: side }); assert.equal((await st()).plan.find(p => p.date === day).extra, true);
+  const f = await api('POST', '/plan/fill', { from: day, to: day }); assert.equal(f.ids.length, 1); assert.equal((await st()).plan.filter(p => p.date === day).length, 2);
+});

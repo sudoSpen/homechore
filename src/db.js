@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'; import fs from 'node:fs'; import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite'; import fs from 'node:fs'; import path from 'node:path'; import { guessTags } from './tags.js';
 export const DATA = process.env.DATA_DIR || path.resolve('data');
 for (const d of ['', 'images', 'backups']) fs.mkdirSync(path.join(DATA, d), { recursive: true });
 export const db = new DatabaseSync(path.join(DATA, 'homechore.db'));
@@ -21,6 +21,12 @@ const addColumn = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).al
 addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'example', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('plan', 'extra', 'INTEGER NOT NULL DEFAULT 0');
+if (!db.prepare('PRAGMA table_info(recipes)').all().some(x => x.name === 'tags')) {
+  addColumn('recipes', 'tags', "TEXT NOT NULL DEFAULT '[]'");
+  const set = db.prepare('UPDATE recipes SET tags=? WHERE id=?');
+  for (const r of db.prepare('SELECT id,title FROM recipes').all()) set.run(JSON.stringify(guessTags(r.title)), r.id);
+}
 const cache = new Map();
 const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
 export const all = (sql, ...a) => st(sql).all(...a);

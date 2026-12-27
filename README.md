@@ -30,6 +30,7 @@ To restore:
 - `src/chores.js`: when a chore comes back and whose turn it is
 - `src/food.js`: reading ingredients, adding amounts, store sections
 - `src/suggest.js`: meal suggestions
+- `src/tags.js`: what a recipe is (full meal, side, salad and so on) and which ones count as meals
 - `src/importer.js`: recipe import
 - `public/`: the app itself, plain HTML, CSS and JavaScript with no build step
 

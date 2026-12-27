@@ -102,7 +102,9 @@ const plate = (r, cls = '') => `<span class="plate ${cls}" aria-hidden="true">${
 const hue = id => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 5; };
 const stepper = (name, v) => `<div class="step"><button type="button" data-act="bump" data-id="-1" aria-label="One less">${I.minus}</button><input name="${name}" type="number" inputmode="numeric" min="0" max="100" value="${v}" aria-label="Points"><button type="button" data-act="bump" data-id="1" aria-label="One more">${I.plus}</button></div>`;
 const recipe = id => S.recipes.find(r => r.id === id);
-const planFor = (d, m) => S.plan.filter(p => p.date === d && p.meal === m);
+const planFor = (d, m) => S.plan.filter(p => p.date === d && p.meal === m).sort((a, b) => a.extra - b.extra), hasMain = (d, m) => planFor(d, m).some(p => !p.extra);
+const TAG = { meal: ['Full meal', 'Full meals'], main: ['Main dish', 'Main dishes'], side: ['Side', 'Sides'], salad: ['Salad', 'Salads'], soup: ['Soup', 'Soups'], appetizer: ['Appetizer', 'Appetizers'], bread: ['Bread', 'Breads'], dessert: ['Dessert', 'Desserts'], drink: ['Drink', 'Drinks'] };
+const isMeal = r => !r.tags.length || r.tags.includes('meal') || r.tags.includes('main'), tagText = r => r.tags.map(t => TAG[t][0]).join(', ');
 const dueChores = () => S.chores.filter(c => c.next_due && c.next_due <= S.today);
 const repeatText = c => c.repeat_type === 'days' ? (c.repeat_every === 1 ? 'Every day' : c.repeat_every === 7 ? 'Weekly' : c.repeat_every % 7 === 0 ? `Every ${c.repeat_every / 7} weeks` : `Every ${c.repeat_every} days`) : c.repeat_type === 'weekdays' ? c.repeat_days.map(d => DAYS[d]).join(', ') : c.repeat_type === 'monthly' ? `Monthly on day ${c.repeat_every || Number(c.next_due?.slice(8))}` : 'One time';
 const turnText = c => c.mode === 'rotate' ? (c.turn === me ? 'Your turn' : `${esc(who(c.turn)?.name || '')}’s turn`) : 'Anyone';
@@ -115,9 +117,9 @@ const top = (t, right = '', extra = '') => { const h = ui.tab === 'today' && S.s
 /* ---------- screens ---------- */
 const V = {
   today() {
-    const din = planFor(S.today, 'dinner').filter(p => !p.skipped), lun = planFor(S.today, 'lunch').filter(p => !p.skipped), due = dueChores(), open = S.items.filter(i => !i.checked_at).length;
+    const din = planFor(S.today, 'dinner').filter(p => !p.skipped), lun = planFor(S.today, 'lunch').filter(p => !p.skipped), needMain = din.length && din[0].extra, sides = din.slice(1).map(p => esc(p.title)).join(' and '), due = dueChores(), open = S.items.filter(i => !i.checked_at).length;
     const main = din[0], r = main && recipe(main.recipe_id);
-    const hero = main ? `<button class="tonight-btn" data-act="meal" data-id="${main.id}" aria-label="Tonight: ${esc(main.title)}">${r?.image ? plate(r) : `<span class="plate named">${esc(main.title)}</span>`}</button><div><p class="soft">Tonight’s dinner</p>${r?.image || din.length > 1 ? `<h2>${din.map(p => esc(p.title)).join(' and ')}</h2>` : ''}${r?.total_min ? `<p class="soft">Takes ${mins(r.total_min)}</p>` : ''}</div>`
+    const hero = main ? `<button class="tonight-btn" data-act="meal" data-id="${main.id}" aria-label="Tonight: ${esc(main.title)}">${r?.image ? plate(r) : `<span class="plate named">${esc(main.title)}</span>`}</button><div><p class="soft">Tonight’s dinner</p>${r?.image ? `<h2>${esc(main.title)}</h2>` : ''}${sides ? `<p class="with">with ${sides}</p>` : ''}${r?.total_min ? `<p class="soft">Takes ${mins(r.total_min)}</p>` : ''}</div><button class="btn" data-act="pick" data-date="${S.today}" data-meal="dinner">${needMain ? 'Pick a main meal' : 'Add a side'}</button>`
       : `<button data-act="pick" data-date="${S.today}" data-meal="dinner" class="plate empty">What’s for<br>dinner?</button><button class="btn main" data-act="pick" data-date="${S.today}" data-meal="dinner">Pick tonight’s dinner</button>`;
     return top(fmt(S.today, { weekday: 'long', month: 'short', day: 'numeric' }), `<button class="icon" data-act="settings" aria-label="Settings">${I.gear}</button>`, `<div class="crew">${active().map(m => face(m.id)).join('')}<span>${hello(due)}</span></div>`) +
       (!store.get('noprompt') && (!who(me).photo || !S.settings.house_photo) ? `<div class="prompt"><span class="grow">Make it yours</span>${who(me).photo ? '' : '<button class="btn" data-act="photo" data-kind="me">Add your photo</button>'}${S.settings.house_photo ? '' : '<button class="btn" data-act="photo" data-kind="house">Add a house photo</button>'}<button class="icon" data-act="noprompt" aria-label="Hide this">${I.x}</button></div>` : '') +
@@ -142,19 +144,19 @@ const V = {
   meals() {
     const from = plus(weekStart(S.today), ui.week * 7), to = plus(from, ui.span - 1), days = Array.from({ length: ui.span }, (_, i) => plus(from, i));
     const inRange = S.plan.filter(p => p.date >= S.today && p.date >= from && p.date <= to && !p.skipped), unlisted = inRange.filter(p => p.recipe_id && !p.listed_at);
-    const slot = (d, m) => { const ps = planFor(d, m); return `<div class="slot"><span class="soft">${m === 'lunch' ? 'Lunch' : 'Dinner'}</span><div class="meals">${ps.map(p => `<button class="meal ${p.skipped ? 'skip' : ''}" data-act="meal" data-id="${p.id}">${plate(recipe(p.recipe_id) || p)}<span>${esc(p.title)}</span>${p.listed_at ? `<span class="tick" role="img" aria-label="Ingredients are on the shopping list">${I.check}</span>` : ''}</button>`).join('') || `<button class="addmeal" data-act="pick" data-date="${d}" data-meal="${m}" aria-label="Add ${m} for ${near(d)}">Add</button>`}</div>${ps.length ? `<button class="icon" data-act="pick" data-date="${d}" data-meal="${m}" aria-label="Add another ${m} for ${near(d)}">${I.plus}</button>` : ''}</div>`; };
-    const openDinner = days.some(d => d >= S.today && !planFor(d, 'dinner').length);
+    const slot = (d, m) => { const ps = planFor(d, m); return `<div class="slot"><span class="soft">${m === 'lunch' ? 'Lunch' : 'Dinner'}</span><div class="meals">${ps.map(p => `<button class="meal ${p.skipped ? 'skip' : ''} ${p.extra ? 'extra' : ''}" data-act="meal" data-id="${p.id}">${plate(recipe(p.recipe_id) || p)}<span>${esc(p.title)}</span>${p.listed_at ? `<span class="tick" role="img" aria-label="Ingredients are on the shopping list">${I.check}</span>` : ''}</button>`).join('') || `<button class="addmeal" data-act="pick" data-date="${d}" data-meal="${m}" aria-label="Add ${m} for ${near(d)}">Add</button>`}</div>${ps.length ? `<button class="icon" data-act="pick" data-date="${d}" data-meal="${m}" aria-label="${hasMain(d, m) ? 'Add a side to' : 'Add a main meal to'} ${m} for ${near(d)}">${I.plus}</button>` : ''}</div>`; };
+    const openDinner = days.some(d => d >= S.today && !hasMain(d, 'dinner'));
     return top('Meals', `<div class="seg" style="margin:0;width:164px">${[[7, '1 week'], [14, '2 weeks']].map(([v, l]) => `<button data-act="span" data-id="${v}" aria-pressed="${ui.span === v}">${l}</button>`).join('')}</div>`) +
       `<div class="pager"><button class="icon" data-act="week" data-id="-1" aria-label="Earlier">${I.left}</button><h2>${fmt(from, { month: 'short', day: 'numeric' })} to ${fmt(to, { month: 'short', day: 'numeric' })}</h2><button class="icon" data-act="week" data-id="1" aria-label="Later">${I.right}</button></div>` +
       `<div class="week">${days.map(d => `<section class="day ${d === S.today ? 'now' : d < S.today ? 'past' : ''}"><h3>${fmt(d, { weekday: 'long' })} <span>${d === S.today ? 'today' : fmt(d, { month: 'short', day: 'numeric' })}</span></h3>${slot(d, 'lunch')}${slot(d, 'dinner')}</section>`).join('')}</div>` +
-      `<div class="foot">${unlisted.length ? `<button class="btn main wide" data-act="list-week" data-from="${from < S.today ? S.today : from}" data-to="${to}">Add ingredients for ${n(unlisted.length, 'meal')}</button>` : ''}${openDinner && to >= S.today ? `<button class="btn wide" data-act="fill" data-from="${from}" data-to="${to}">Suggest dinners for open days</button>` : ''}</div>`;
+      `<div class="foot">${unlisted.length ? `<button class="btn main wide" data-act="list-week" data-from="${from < S.today ? S.today : from}" data-to="${to}">Add ingredients for ${n(unlisted.length, 'recipe')}</button>` : ''}${openDinner && to >= S.today ? `<button class="btn wide" data-act="fill" data-from="${from}" data-to="${to}">Suggest dinners for open days</button>` : ''}</div>`;
   },
   recipes() {
-    const F = { all: () => true, fav: r => r.favorite, new: r => !r.times, old: r => r.last_had && gap(S.today, r.last_had) >= 30, quick: r => r.total_min && r.total_min <= 30 }, q = ui.rq.toLowerCase();
+    const F = { all: () => true, fav: r => r.favorite, new: r => !r.times, old: r => r.last_had && gap(S.today, r.last_had) >= 30, quick: r => r.total_min && r.total_min <= 30, ...Object.fromEntries(S.tags.map(t => [t, r => r.tags.includes(t)])) }, inUse = S.tags.filter(t => S.recipes.some(r => r.tags.includes(t))), q = ui.rq.toLowerCase();
     const list = S.recipes.filter(F[ui.rf]).filter(r => !q || (r.title + ' ' + r.source_name).toLowerCase().includes(q));
     return top('Recipes', `<button class="icon fill" data-act="new-recipe" aria-label="Add a recipe">${I.plus}</button>`) +
-      (S.recipes.length ? `<input type="search" id="rq" placeholder="Search ${n(S.recipes.length, 'recipe')}" aria-label="Search recipes" value="${esc(ui.rq)}" style="margin-bottom:12px" autocomplete="off"><div class="chips">${[['all', 'All'], ['fav', 'Favorites'], ['old', 'Not in a month'], ['new', 'Never had'], ['quick', '30 min or less']].map(([k, l]) => `<button class="chip" data-act="rf" data-id="${k}" aria-pressed="${ui.rf === k}">${l}</button>`).join('')}</div>` : '') +
-      (list.length ? `<div class="list rgrid">${list.map(r => `<button class="li" data-act="recipe" data-id="${r.id}">${plate(r)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">${r.last_had ? 'Last had ' + agoText(r.last_had) : 'Never had'}${r.total_min ? ', takes ' + mins(r.total_min) : ''}</span></span>${r.favorite ? `<span class="late" role="img" aria-label="Favorite">${I2('heart', 'fill:currentColor')}</span>` : ''}</button>`).join('')}</div>`
+      (S.recipes.length ? `<input type="search" id="rq" placeholder="Search ${n(S.recipes.length, 'recipe')}" aria-label="Search recipes" value="${esc(ui.rq)}" style="margin-bottom:12px" autocomplete="off"><div class="chips">${[['all', 'All'], ...inUse.map(t => [t, TAG[t][1]]), ['fav', 'Favorites'], ['old', 'Not in a month'], ['new', 'Never had'], ['quick', '30 min or less']].map(([k, l]) => `<button class="chip" data-act="rf" data-id="${k}" aria-pressed="${ui.rf === k}">${l}</button>`).join('')}</div>` : '') +
+      (list.length ? `<div class="list rgrid">${list.map(r => `<button class="li" data-act="recipe" data-id="${r.id}">${plate(r)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">${isMeal(r) ? '' : `<b class="tag">${tagText(r)}</b> `}${r.last_had ? 'Last had ' + agoText(r.last_had) : 'Never had'}${r.total_min ? ', takes ' + mins(r.total_min) : ''}</span></span>${r.favorite ? `<span class="late" role="img" aria-label="Favorite">${I2('heart', 'fill:currentColor')}</span>` : ''}</button>`).join('')}</div>`
         : S.recipes.length ? '<div class="empty-note"><h2>No matches</h2><p>Try a different search or filter.</p></div>' : `<div class="empty-note"><h2>Your recipe box is empty</h2><p>Paste a link from a recipe website and HomeChore pulls in the ingredients and steps.</p><button class="btn main" data-act="new-recipe">Add a recipe</button></div>`);
   },
   shopping() {
@@ -231,20 +233,21 @@ const entrySheet = (r, isNew) => openSheet(isNew ? 'Mark done' : 'Fix this entry
   <p class="err" role="alert"></p><button class="btn main wide">${isNew ? 'Mark done' : 'Save changes'}</button>
   ${isNew ? '' : `<button type="button" class="btn danger wide" data-act="unlog" data-id="${r.id}">It wasn’t done, remove it</button><p class="soft">Removing takes the points back. If this was the latest time, the chore goes back on the to-do list.</p>`}</form>`);
 
-async function pickSheet(date, meal) {
-  openSheet(`${near(date)} ${meal}`, `<form id="own-form" data-date="${date}" data-meal="${meal}"><input type="search" id="pq" name="title" placeholder="Search recipes or type a meal" aria-label="Search recipes or type a meal" autocomplete="off" maxlength="120"></form><div id="picks" style="margin-top:18px"><p class="soft">Loading suggestions…</p></div>`);
-  ui.sheet = 'pick'; ui.sug = null;
-  try { ui.sug = await api('GET', `/suggestions?date=${date}&meal=${meal}`); } catch { ui.sug = []; }
-  if (ui.sheet === 'pick') pickList();
+async function pickSheet(date, meal, extra) {
+  extra ??= hasMain(date, meal);
+  openSheet(`${near(date)} ${meal}`, `<div class="seg">${[[0, 'Main meal'], [1, 'Sides and extras']].map(([v, l]) => `<button data-act="kind" data-id="${v}" data-date="${date}" data-meal="${meal}" aria-pressed="${!!v === extra}">${l}</button>`).join('')}</div><form id="own-form" data-date="${date}" data-meal="${meal}" data-extra="${extra ? 1 : ''}"><input type="search" id="pq" name="title" placeholder="${extra ? 'Search recipes or type a side' : 'Search recipes or type a meal'}" aria-label="${extra ? 'Search recipes or type a side' : 'Search recipes or type a meal'}" autocomplete="off" maxlength="120"></form><div id="picks" style="margin-top:18px"><p class="soft">Loading suggestions…</p></div>`);
+  const mark = ui.sheet = { pick: 1 }; ui.sug = null; let sug = [];
+  try { sug = await api('GET', `/suggestions?date=${date}&meal=${meal}${extra ? '&kind=extra' : ''}`); } catch { /* the full list still works */ }
+  if (ui.sheet === mark) { ui.sug = sug; pickList(); }
 }
 function pickList() {
-  const box = $('#picks'), q = $('#pq').value.trim(), { date, meal } = $('#own-form').dataset, li = (r, s) => `<button class="li" data-act="plan" data-id="${r.id}" data-date="${date}" data-meal="${meal}">${plate(r)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">${s}</span></span></button>`;
-  const last = r => r.last_had ? 'Last had ' + agoText(r.last_had) : 'Never had';
+  const box = $('#picks'), q = $('#pq').value.trim(), { date, meal, extra } = $('#own-form').dataset, li = (r, s) => `<button class="li" data-act="plan" data-id="${r.id}" data-date="${date}" data-meal="${meal}">${plate(r)}<span class="grow"><span class="t">${esc(r.title)}</span><span class="soft">${s}</span></span></button>`;
+  const last = r => (isMeal(r) ? '' : tagText(r) + '. ') + (r.last_had ? 'Last had ' + agoText(r.last_had) : 'Never had');
   if (q) { const hits = S.recipes.filter(r => r.title.toLowerCase().includes(q.toLowerCase())); box.innerHTML = `<div class="list"><button class="li flat" data-act="plan-own" data-date="${date}" data-meal="${meal}"><span class="grow"><span class="t">Just write “${esc(q)}”</span><span class="soft">No recipe needed</span></span></button>${hits.map(r => li(r, last(r))).join('')}</div>`; return; }
-  const sug = (ui.sug || []).map(s => [recipe(s.recipe_id), s.reason]).filter(([r]) => r).slice(0, 6), ids = new Set(sug.map(([r]) => r.id)), rest = S.recipes.filter(r => !ids.has(r.id));
+  const sug = (ui.sug || []).map(s => [recipe(s.recipe_id), s.reason]).filter(([r]) => r).slice(0, 6), ids = new Set(sug.map(([r]) => r.id)), rest = S.recipes.filter(r => !ids.has(r.id) && isMeal(r) === !extra);
   box.innerHTML = (sug.length ? block('Suggested', `<div class="list">${sug.map(([r, s]) => li(r, esc(s))).join('')}</div>`) : '') +
-    block('Quick choices', `<div class="row-btns">${['Leftovers', 'Eating out', 'Fend for yourself'].map(t => `<button class="btn" data-act="plan-own" data-title="${t}" data-date="${date}" data-meal="${meal}">${t}</button>`).join('')}</div>`) +
-    (rest.length ? block('All other recipes', `<div class="list">${rest.map(r => li(r, last(r))).join('')}</div>`) : '') + (S.recipes.length ? '' : '<p class="soft">Add recipes and HomeChore will start suggesting them here.</p>');
+    block('Quick choices', `<div class="row-btns">${(extra ? ['Salad', 'Bread', 'Fruit', 'Veggies'] : ['Leftovers', 'Eating out', 'Fend for yourself']).map(t => `<button class="btn" data-act="plan-own" data-title="${t}" data-date="${date}" data-meal="${meal}">${t}</button>`).join('')}</div>`) +
+    (rest.length ? block(extra ? 'All other sides and extras' : 'All other meals', `<div class="list">${rest.map(r => li(r, last(r))).join('')}</div>`) : '') + (sug.length || rest.length ? '' : `<p class="soft">${extra ? 'Tag a recipe as a side, salad, appetizer or dessert and it shows up here.' : 'Add recipes and HomeChore will start suggesting them here.'}</p>`);
 }
 function mealSheet(p) {
   const past = p.date < S.today, r = recipe(p.recipe_id);
@@ -253,6 +256,7 @@ function mealSheet(p) {
     <div class="two"><label class="f">Day<input type="date" name="date" required value="${p.date}"></label><label class="f">Meal<select name="meal">${options([['lunch', 'Lunch'], ['dinner', 'Dinner']], p.meal)}</select></label></div>
     ${r ? `<label class="f">Servings<input type="number" inputmode="numeric" name="servings" min="1" max="99" value="${p.servings || ''}"><small>${p.listed_at ? 'The ingredients are already on the shopping list, so changing this won’t update them.' : 'Shopping amounts adjust to match.'}</small></label>` : ''}
     <p class="err" role="alert"></p><button class="btn main wide">Save meal</button>
+    ${p.extra ? '' : `<button type="button" class="btn wide" data-act="side" data-date="${p.date}" data-meal="${p.meal}">Add a side</button>`}
     ${p.date <= S.today ? `<button type="button" class="btn wide" data-act="skip-meal" data-id="${p.id}" data-v="${p.skipped ? '' : 1}">${p.skipped ? 'We did have this' : 'We didn’t have this'}</button>` : ''}
     <button type="button" class="btn danger wide" data-act="unplan" data-id="${p.id}">Remove from plan</button></form>`);
 }
@@ -261,7 +265,7 @@ async function recipeSheet(id, servings) {
   ui.r = r; ui.serv = Number(servings) || r.servings || null;
   const web = r.source_url ? `<a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">${esc(r.source_name || 'Original recipe')}</a>` : '';
   openSheet(r.title, `${r.image ? `<img class="hero" src="/images/${esc(r.image)}" alt="">` : ''}
-    <div class="facts">${web ? `<span>From ${web}</span>` : ''}${r.prep_min ? `<span>Prep ${mins(r.prep_min)}</span>` : ''}${r.cook_min ? `<span>Cook ${mins(r.cook_min)}</span>` : ''}${r.total_min ? `<span>Total ${mins(r.total_min)}</span>` : ''}<span>${r.had.length ? `Had ${n(r.had.length, 'time')}, last ${agoText(r.had[0])}` : 'Never had'}</span></div>
+    <div class="facts">${r.tags.length ? `<span>${tagText(r)}</span>` : ''}${web ? `<span>From ${web}</span>` : ''}${r.prep_min ? `<span>Prep ${mins(r.prep_min)}</span>` : ''}${r.cook_min ? `<span>Cook ${mins(r.cook_min)}</span>` : ''}${r.total_min ? `<span>Total ${mins(r.total_min)}</span>` : ''}<span>${r.had.length ? `Had ${n(r.had.length, 'time')}, last ${agoText(r.had[0])}` : 'Never had'}</span></div>
     <div class="row-btns" style="margin-bottom:24px"><button class="btn main" data-act="plan-recipe">Plan it</button><button class="btn" data-act="list-recipe">Add to shopping</button><button class="btn" data-act="had">We had this</button></div>
     ${block('Ingredients', '<div id="ing"></div>', ui.serv ? `<span class="stepper"><button class="icon" data-act="serv" data-id="-1" aria-label="Fewer servings">${I.minus}</button><b id="servn"></b><button class="icon" data-act="serv" data-id="1" aria-label="More servings">${I.plus}</button></span>` : '')}
     ${r.steps.length ? block('Steps', `<ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>`) : ''}${r.notes ? block('Notes', `<p style="white-space:pre-wrap">${esc(r.notes)}</p>`) : ''}
@@ -283,6 +287,7 @@ function recipeForm(r = {}, note = '') {
     <img class="hero" id="photo" alt="" ${r.image || r.image_url ? `src="${r.image ? '/images/' + esc(r.image) : esc(r.image_url)}"` : 'hidden'} style="margin:0" referrerpolicy="no-referrer">
     <label class="f">Name<input name="title" required maxlength="200" value="${esc(r.title)}" autocomplete="off"></label>
     <div class="three"><label class="f">Servings<input name="servings" type="number" inputmode="numeric" min="1" max="99" value="${r.servings ?? ''}"></label><label class="f">Prep min<input name="prep_min" type="number" inputmode="numeric" min="1" value="${r.prep_min ?? ''}"></label><label class="f">Total min<input name="total_min" type="number" inputmode="numeric" min="1" value="${r.total_min ?? ''}"></label></div>
+    <div class="f" role="group" aria-label="What is it">What is it?${picks('tags', S.tags.map(t => [t, TAG[t][0]]), r.tags || ['meal'], 'checkbox')}<small>Pick all that fit. Only full meals and main dishes are suggested for lunch and dinner. The rest can be added to a meal.</small></div>
     <div class="f" role="group" aria-label="Good for">Good for${picks('meal', [['any', 'Either'], ['lunch', 'Lunch'], ['dinner', 'Dinner']], r.meal || 'any')}</div>
     <label class="f">Ingredients<textarea name="ingredients" rows="9" placeholder="2 lb chicken thighs&#10;1 onion">${esc((r.ingredients || []).join('\n'))}</textarea><small>One per line, amount first.</small></label>
     <label class="f">Steps<textarea name="steps" rows="9">${esc((r.steps || []).join('\n\n'))}</textarea><small>Start a new line for each step.</small></label>
@@ -404,6 +409,7 @@ async function finishChore(c, by = me) {
 }
 
 /* ---------- taps ---------- */
+const planned = (date, meal, extra, offer = true) => { closeSheet(); extra ? toast(`Added to ${meal}: ${near(date)}`) : offer ? toast(`Planned for ${near(date)}`, 'Add a side', () => pickSheet(date, meal, true)) : toast(`Planned for ${near(date)}`); };
 const twice = (el, label) => { if (el.dataset.sure) return true; el.dataset.sure = 1; const t = el.textContent; el.textContent = label; setTimeout(() => { delete el.dataset.sure; el.textContent = t; }, 3500); return false; };
 const A = {
   close: closeSheet, retry: () => refresh(), settings: settingsSheet,
@@ -425,9 +431,9 @@ const A = {
   async unlog(e) { if (await act('DELETE', '/completions/' + e.dataset.id, {}, 'Entry removed')) closeSheet(); },
   async 'more-hist'() { try { const h = await api('GET', '/completions?before=' + ui.hist.next); ui.hist = { rows: [...ui.hist.rows, ...h.rows], next: h.next }; render(); } catch (e) { toast(e.message); } },
   span(e) { ui.span = +e.dataset.id; store.set('span', ui.span); render(); }, week(e) { ui.week += +e.dataset.id * ui.span / 7; render(); },
-  pick: e => pickSheet(e.dataset.date, e.dataset.meal), meal: e => mealSheet(S.plan.find(p => p.id === e.dataset.id)),
-  async plan(e) { const { id, date, meal } = e.dataset; if (await act('POST', '/plan', { recipe_id: id, date, meal }, `Planned for ${near(date)}`)) closeSheet(); },
-  async 'plan-own'(e) { const { date, meal, title } = e.dataset; if (await act('POST', '/plan', { title: title || $('#pq').value, date, meal }, `Planned for ${near(date)}`)) closeSheet(); },
+  pick: e => pickSheet(e.dataset.date, e.dataset.meal), kind: e => pickSheet(e.dataset.date, e.dataset.meal, e.dataset.id === '1'), side: e => pickSheet(e.dataset.date, e.dataset.meal, true), meal: e => mealSheet(S.plan.find(p => p.id === e.dataset.id)),
+  async plan(e) { const { id, date, meal } = e.dataset, extra = !!$('#own-form').dataset.extra; if (await act('POST', '/plan', { recipe_id: id, date, meal, extra })) planned(date, meal, extra); },
+  async 'plan-own'(e) { const { date, meal, title } = e.dataset, extra = !!$('#own-form').dataset.extra; if (await act('POST', '/plan', { title: title || $('#pq').value, date, meal, extra })) planned(date, meal, extra, !title || title === 'Leftovers'); },
   async unplan(e) { if (await act('DELETE', '/plan/' + e.dataset.id, {}, 'Removed from plan')) closeSheet(); },
   async 'skip-meal'(e) { if (await act('PATCH', '/plan/' + e.dataset.id, { skipped: !!e.dataset.v }, e.dataset.v ? 'Noted, it won’t count as eaten' : 'Counted as eaten')) closeSheet(); },
   async fill(e) { const r = await act('POST', '/plan/fill', { from: e.dataset.from, to: e.dataset.to }); if (!r) return; r.ids.length ? toast(`Added ${n(r.ids.length, 'dinner')}`, 'Undo', () => act('POST', '/plan/undo-fill', { ids: r.ids }, 'Undone')) : toast(S.recipes.length ? 'No recipes left that you haven’t had recently.' : 'Add some recipes first.'); },
@@ -435,7 +441,7 @@ const A = {
   rf(e) { ui.rf = e.dataset.id; render(); }, recipe: e => recipeSheet(e.dataset.id, e.dataset.servings), 'new-recipe': newRecipeSheet, 'blank-recipe': () => recipeForm({ source_url: $('#import-form')?.url.value || '' }), 'edit-recipe': () => recipeForm(ui.r),
   serv(e) { ui.serv = Math.min(99, Math.max(1, ui.serv + +e.dataset.id)); drawIng(); },
   async fav() { if (await act('PATCH', '/recipes/' + ui.r.id, { favorite: !ui.r.favorite })) { const s = ui.serv; recipeSheet(ui.r.id, s); } },
-  'plan-recipe': () => openSheet('Plan ' + ui.r.title, `<form id="when-form"><div class="f" role="group" aria-label="Meal">Meal${picks('meal', [['dinner', 'Dinner'], ['lunch', 'Lunch']], ui.r.meal === 'lunch' ? 'lunch' : 'dinner')}</div><div class="f" role="group" aria-label="Day">Day${picks('date', Array.from({ length: 14 }, (_, i) => plus(S.today, i)).map(d => [d, gap(d, S.today) < 2 ? near(d) : fmt(d, { weekday: 'short', day: 'numeric' })]), [14].flatMap(() => Array.from({ length: 14 }, (_, i) => plus(S.today, i)).find(d => !planFor(d, 'dinner').length) || S.today))}</div><p class="err" role="alert"></p><button class="btn main wide">Add to plan</button></form>`),
+  'plan-recipe': () => openSheet('Plan ' + ui.r.title, `<form id="when-form"><div class="f" role="group" aria-label="Meal">Meal${picks('meal', [['dinner', 'Dinner'], ['lunch', 'Lunch']], ui.r.meal === 'lunch' ? 'lunch' : 'dinner')}</div><div class="f" role="group" aria-label="Day">Day${picks('date', Array.from({ length: 14 }, (_, i) => plus(S.today, i)).map(d => [d, gap(d, S.today) < 2 ? near(d) : fmt(d, { weekday: 'short', day: 'numeric' })]), [14].flatMap(() => Array.from({ length: 14 }, (_, i) => plus(S.today, i)).find(d => isMeal(ui.r) ? !hasMain(d, 'dinner') : hasMain(d, 'dinner')) || S.today))}</div><p class="err" role="alert"></p><button class="btn main wide">Add to plan</button></form>`),
   'list-recipe': () => ingredientSheet(`recipe=${ui.r.id}&servings=${ui.serv || ''}`, 'Add ingredients'),
   had: () => openSheet('When did you have it?', `<form id="had-form"><h3>${esc(ui.r.title)}</h3><div class="two"><label class="f">Day<input type="date" name="date" required max="${S.today}" value="${S.today}"></label><label class="f">Meal<select name="meal"><option value="dinner">Dinner</option><option value="lunch">Lunch</option></select></label></div><p class="soft">This is how HomeChore learns how often you eat it.</p><p class="err" role="alert"></p><button class="btn main wide">Save</button></form>`),
   async 'del-recipe'(e) { if (twice(e, 'Tap again to delete') && await act('DELETE', '/recipes/' + e.dataset.id, {}, 'Recipe deleted')) closeSheet(); },
@@ -457,7 +463,7 @@ async function pushOff() { try { const s = await (await navigator.serviceWorker?
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && !el.disabled) A[el.dataset.act]?.(el, e); });
 
 /* ---------- forms ---------- */
-const vals = f => { const d = new FormData(f), o = Object.fromEntries(d); for (const k of ['days', 'rotation', 'names']) if (d.has(k)) o[k] = d.getAll(k); return o; };
+const vals = f => { const d = new FormData(f), o = Object.fromEntries(d); for (const k of ['days', 'rotation', 'names', 'tags']) if (d.has(k)) o[k] = d.getAll(k); return o; };
 const F = {
   async setup(f, v) { await api('POST', '/setup', { names: v.names.filter(x => x.trim()) }); await refresh(); me = S.members[0].id; store.set('me', me); route(); },
   async 'chore-form'(f, v) {
@@ -469,14 +475,14 @@ const F = {
   },
   async 'photo-form'(f) { const d = $('#crop').toDataURL('image/jpeg', .87), k = f.dataset.kind; await api('PATCH', k === 'house' ? '/settings' : '/members/' + k, k === 'house' ? { house_data: d } : { photo_data: d }, 45000); return 'Photo saved'; },
   async 'log-form'(f, v) { const c = S.chores.find(x => x.id === f.dataset.id); await api('POST', `/chores/${f.dataset.id}/complete`, v); setTimeout(() => confetti(innerWidth / 2, innerHeight * .55, { count: 60, emoji: [jobIcon(c), '✨'] }), 250); return 'Marked done'; }, async 'entry-form'(f, v) { await api('PATCH', '/completions/' + f.dataset.id, v); return 'Entry updated'; },
-  async 'own-form'(f, v) { if (!v.title.trim()) return false; const { date, meal } = f.dataset, r = S.recipes.find(x => x.title.toLowerCase() === v.title.trim().toLowerCase()); await api('POST', '/plan', { date, meal, title: v.title, recipe_id: r?.id }); return `Planned for ${near(date)}`; },
+  async 'own-form'(f, v) { if (!v.title.trim()) return false; const { date, meal } = f.dataset, r = S.recipes.find(x => x.title.toLowerCase() === v.title.trim().toLowerCase()); await api('POST', '/plan', { date, meal, title: v.title, recipe_id: r?.id, extra: !!f.dataset.extra }); return f.dataset.extra ? `Added to ${meal}: ${near(date)}` : `Planned for ${near(date)}`; },
   async 'meal-form'(f, v) { await api('PATCH', '/plan/' + f.dataset.id, v); return 'Meal saved'; }, async 'when-form'(f, v) { await api('POST', '/plan', { ...v, recipe_id: ui.r.id, servings: ui.serv }); return `Planned for ${near(v.date)}`; }, async 'had-form'(f, v) { await api('POST', '/plan', { ...v, recipe_id: ui.r.id }); return 'Saved'; },
   async 'import-form'(f, v) {
     const r = await api('POST', '/recipes/import', { url: v.url }, 45000);
     if (r.duplicate) { toast('You already have this one'); recipeSheet(r.duplicate.id); return false; }
     recipeForm(r.recipe, r.recipe.found ? '' : 'That page doesn’t share its recipe in a form HomeChore can read. The link is saved here, so you can paste in the ingredients and steps.'); return false;
   },
-  async 'recipe-form'(f, v) { delete v['']; const b = { ...v, image_data: ui.photo || undefined, image_url: ui.photo ? undefined : f.dataset.image || undefined }; f.dataset.id ? await api('PATCH', '/recipes/' + f.dataset.id, b, 45000) : await api('POST', '/recipes', b, 45000); return 'Recipe saved'; },
+  async 'recipe-form'(f, v) { delete v['']; const b = { ...v, tags: v.tags || [], image_data: ui.photo || undefined, image_url: ui.photo ? undefined : f.dataset.image || undefined }; f.dataset.id ? await api('PATCH', '/recipes/' + f.dataset.id, b, 45000) : await api('POST', '/recipes', b, 45000); return 'Recipe saved'; },
   async 'ing-form'() { const on = ui.lines.filter(l => l.on); await api('POST', '/items/bulk', { lines: on, plan_ids: ui.entries.map(e => e.id) }); return on.length ? `Added ${n(on.length, 'item')}` : 'Marked as shopped'; },
   async 'item-form'(f, v) { await api('PATCH', '/items/' + f.dataset.id, v); return 'Item saved'; }, async 'pantry-form'(f, v) { await api('PUT', '/pantry', { names: String(v.names).split('\n') }); return 'Staples saved'; },
   async 'ren-form'(f, v) { const { kind, id } = f.dataset; const r = await api(id ? 'PATCH' : 'POST', `/${kind}${id ? '/' + id : ''}`, v); if (kind === 'stores' && !id) { ui.store = r.id; store.set('store', r.id); } return id ? 'Name saved' : kind === 'stores' ? 'Store added' : 'Person added'; }

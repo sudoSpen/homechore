@@ -202,3 +202,7 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 .doers{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:12px;margin-bottom:22px}
 .doer{display:grid;justify-items:center;gap:9px;padding:16px 8px 13px;border-radius:22px;background:var(--panel);box-shadow:0 4px 0 var(--edge);font:700 18px/1.2 var(--head);transition:transform .09s}.doer:active{transform:translateY(3px) scale(.98)}.doer .face{width:76px;height:76px;font-size:32px}.doer small{font:500 14px/1 var(--text);color:var(--soft)}
 .job{display:flex;align-items:center;gap:14px;margin-bottom:20px}.job .blob{width:64px;height:64px;font-size:34px}.job .soft{display:block}
+
+/* Sides ride along with the main */
+.meal.extra{min-height:40px;padding-left:9px;font-size:16px;color:var(--soft)}.meal.extra .plate{width:32px;height:32px;font-size:15px;border-width:2px;padding:2px}
+.with{font:600 19px/1.25 var(--head);margin-top:2px}.tag{font-weight:650;color:var(--ink);background:var(--tint);border-radius:8px;padding:2px 8px;margin-right:4px;font-size:13px;display:inline-block}
