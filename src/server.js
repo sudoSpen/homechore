@@ -8,6 +8,7 @@ import { importRecipe, parseShared, download, imageExt, safeUrl, ImportError } f
 import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
+import CHORES, { PACK } from './chore-pack.js';
 import STAND_INS from './stand-ins.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
 
@@ -75,6 +76,7 @@ function state() {
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(c => ({ ...chore(c), last_done: latest(c.id)?.done_on || null })),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
+    chore_pack: (l => l.length ? { count: l.length, a: l.filter(c => c[7] === 'A').map(c => c[0]), b: l.filter(c => c[7] === 'B').map(c => c[0]) } : null)(packLeft()),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
     plan: all('SELECT plan.*, EXISTS(SELECT 1 FROM plan_items WHERE plan_id=plan.id) linked FROM plan WHERE date>=? ORDER BY date, created_at', addDays(t, -60)).map(p => ({ ...p, skipped: !!p.skipped, extra: !!p.extra, linked: !!p.linked }))
   };
@@ -151,14 +153,15 @@ function choreFields(b, old) {
   if (has(b, 'emoji')) o.emoji = text(b.emoji, 16);
   if (old?.example) o.example = 0;
   if (has(b, 'points')) o.points = int(b.points, 0, 100, 1);
-  if (has(b, 'repeat_type')) o.repeat_type = ['none', 'asneeded', 'days', 'weekdays', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
+  if (has(b, 'repeat_type')) o.repeat_type = ['none', 'asneeded', 'days', 'weekdays', 'weeks', 'months', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
   const type = o.repeat_type ?? old?.repeat_type;
-  if (has(b, 'repeat_every')) o.repeat_every = int(b.repeat_every, 1, type === 'monthly' ? 31 : 365);
+  if (has(b, 'repeat_every')) o.repeat_every = int(b.repeat_every, 1, { monthly: 31, weeks: 52, months: 36 }[type] || 365);
   if (has(b, 'repeat_days')) o.repeat_days = S([...new Set(b.repeat_days)].map(Number).filter(d => d >= 0 && d < 7).sort());
-  if (type === 'weekdays' && !J(o.repeat_days ?? old?.repeat_days ?? '[]').length) throw new Bad('Pick at least one day of the week.');
-  if (has(b, 'mode')) o.mode = b.mode === 'rotate' ? 'rotate' : 'anyone';
+  if (['weekdays', 'weeks'].includes(type) && !J(o.repeat_days ?? old?.repeat_days ?? '[]').length) throw new Bad('Pick at least one day of the week.');
+  if (has(b, 'mode')) o.mode = ['rotate', 'fixed'].includes(b.mode) ? b.mode : 'anyone';
   if (has(b, 'rotation')) o.rotation = S([...new Set(b.rotation)].filter(id => get('SELECT id FROM members WHERE id=? AND active=1', id)));
-  if ((o.mode ?? old?.mode) === 'rotate') {
+  if ((o.mode ?? old?.mode) === 'fixed') { const who = b.turn ?? old?.turn; if (!get('SELECT id FROM members WHERE id=? AND active=1', String(who || ''))) throw new Bad('Pick who does it.'); o.turn = who; }
+  else if ((o.mode ?? old?.mode) === 'rotate') {
     const r = J(o.rotation ?? old?.rotation ?? '[]');
     if (r.length < 2) throw new Bad('Taking turns needs at least two people.');
     const turn = b.turn ?? old?.turn; o.turn = r.includes(turn) ? turn : r[0];
@@ -332,11 +335,19 @@ on('POST', '/setup', ({ b }) => {
   });
   firstExamples(); loadStarters();
 });
-on('POST', '/members', ({ b }) => { const n = get('SELECT COUNT(*) n FROM members').n; insert('members', { id: uid(), name: need(text(b.name, 30), 'Type a name.'), color: n, position: n }); });
+on('POST', '/members', ({ b }) => tx(() => {
+  const name = need(text(b.name, 30), 'Type a name.'), same = all('SELECT * FROM members').find(m => m.name.toLowerCase() === name.toLowerCase()), before = activeMembers().map(m => m.id);
+  if (same?.active) throw new Bad(`${same.name} is already here.`, 409);
+  let id = same?.id; if (id) update('members', id, { active: 1 }); // someone coming back keeps their history
+  else { id = uid(); const n = get('SELECT COUNT(*) n FROM members').n; insert('members', { id, name, color: n, position: n }); }
+  // Join the chores everyone was already taking turns on; ones shared by only some people stay as they are.
+  if (b.join !== false) for (const c of all("SELECT * FROM chores WHERE mode='rotate' AND deleted=0").map(chore)) if (before.every(m => c.rotation.includes(m)) && !c.rotation.includes(id)) update('chores', c.id, { rotation: S([...c.rotation, id]) });
+  return { id };
+}));
 on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
 on('DELETE', '/members/:id', ({ id }) => tx(() => {
   member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
-  update('members', id, { active: 0 }); run('DELETE FROM push_subs WHERE member_id=?', id);
+  update('members', id, { active: 0 }); run("UPDATE chores SET mode='anyone', turn=NULL WHERE mode='fixed' AND turn=?", id); run('DELETE FROM push_subs WHERE member_id=?', id);
   for (const c of all("SELECT * FROM chores WHERE mode='rotate' AND deleted=0").map(chore)) if (c.rotation.includes(id)) {
     const turn = c.turn === id ? nextTurn(c, id, id) : c.turn, rot = c.rotation.filter(x => x !== id);
     update('chores', c.id, rot.length > 1 ? { rotation: S(rot), turn } : { rotation: '[]', mode: 'anyone', turn: null });
@@ -404,6 +415,14 @@ on('POST', '/items/forget', ({ b }) => { run("UPDATE item_memory SET name='', ti
 on('POST', '/items/clear', ({ b }) => { b.store_id && b.store_id !== allStore() ? run('DELETE FROM items WHERE checked_at IS NOT NULL AND store_id=?', b.store_id) : run('DELETE FROM items WHERE checked_at IS NOT NULL'); });
 
 on('POST', '/chores', ({ b }) => { const id = uid(); insert('chores', { id, created_at: Date.now(), ...choreFields(b) }); return { id }; });
+// Chores brought over from the old app, minus any already here (or deleted since).
+const packLeft = () => { if (process.env.STARTER_RECIPES === '0' && !process.env.CHORE_PACK || setting('chore_pack', 0) >= PACK) return []; const have = new Set(all('SELECT title FROM chores WHERE example=0').map(c => c.title.toLowerCase())); return CHORES.filter(c => !have.has(c[0].toLowerCase())); };
+on('POST', '/chores/pack', ({ b }) => tx(() => {
+  const left = packLeft(); setSetting('chore_pack', PACK); if (b.skip) return { added: 0 };
+  const people = { A: member(b.a).id, B: member(b.b).id }, ids = activeMembers().map(m => m.id), turns = b.mode !== 'fixed' && ids.length > 1;
+  for (const [title, emoji, points, repeat_type, repeat_every, day, next_due, who] of left) insert('chores', { id: uid(), created_at: Date.now(), title, emoji, points, repeat_type, repeat_every, repeat_days: S(day == null ? [] : [day]), next_due, mode: turns ? 'rotate' : 'fixed', rotation: S(turns ? ids : []), turn: people[who] });
+  return { added: left.length };
+}));
 on('POST', '/chores/examples', () => { if (get('SELECT id FROM chores WHERE example=1 AND deleted=0')) throw new Bad('The examples are already on your list.', 409); addExamples(); });
 on('POST', '/chores/examples/clear', () => tx(() => { run('DELETE FROM completions WHERE chore_id IN (SELECT id FROM chores WHERE example=1)'); run('DELETE FROM chores WHERE example=1'); }));
 on('PATCH', '/chores/:id', ({ b, id }) => { update('chores', id, choreFields(b, row('chores', id))); });
@@ -434,7 +453,7 @@ on('DELETE', '/completions/:id', ({ id, actor }) => tx(() => {
   const wasLast = latest(k.chore_id)?.id === id;
   update('completions', id, { removed_by: actor || null, removed_at: Date.now() });
   // Taking back the newest entry puts the chore back exactly as it was.
-  if (wasLast) { const c = chore(row('chores', k.chore_id)); update('chores', c.id, { next_due: k.due_before, turn: c.mode === 'rotate' ? (c.rotation.includes(k.turn_before) ? k.turn_before : c.turn) : null, archived: 0 }); }
+  if (wasLast) { const c = chore(row('chores', k.chore_id)); update('chores', c.id, { next_due: k.due_before, turn: c.mode === 'rotate' ? (c.rotation.includes(k.turn_before) ? k.turn_before : c.turn) : c.mode === 'fixed' ? c.turn : null, archived: 0 }); }
 }));
 on('GET', '/scores', () => scores());
 

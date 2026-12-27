@@ -157,3 +157,16 @@ test('AI recipes stay marked until replaced or cooked', async () => {
   const a = await mk('Ai One'), b = await mk('Ai Two'); assert.equal(await marked(a), true); await api('PATCH', '/recipes/' + a, { ingredients: '2 cups rice' }); assert.equal(await marked(a), true, 'edits keep the label');
   await api('PATCH', '/recipes/' + a, { ingredients: '3 cups rice', from_page: true }); assert.equal(await marked(a), false); await api('PATCH', '/recipes/' + b, { tested: true }); assert.equal(await marked(b), false);
 });
+test('chores from the old app are added once, for the right people', async () => {
+  process.env.CHORE_PACK = '1'; if ((await st()).members.filter(m => m.active).length < 2) await api('POST', '/members', { name: 'Cee' }); const m = (await st()).members.filter(x => x.active), [x, y] = [m[1].id, m[0].id];
+  assert.equal((await st()).chore_pack.count, 18); const r = await api('POST', '/chores/pack', { a: x, b: y, mode: 'fixed' }); assert.equal(r.added, 18); let s = await st(); assert.equal(s.chore_pack, null);
+  const mop = s.chores.find(c => c.title === 'Mopping'), food = s.chores.find(c => c.title === 'Check Food Storage'); assert.deepEqual([mop.turn, mop.points, mop.next_due, mop.mode, food.turn, food.repeat_every], [x, 4, '2027-01-09', 'fixed', y, 12]);
+  const k = await api('POST', `/chores/${mop.id}/complete`, { member_id: y }); assert.equal((await st()).chores.find(c => c.id === mop.id).turn, x, 'stays theirs'); await api('DELETE', '/completions/' + k.id, {}); const back = (await st()).chores.find(c => c.id === mop.id); assert.deepEqual([back.turn, back.next_due], [x, '2027-01-09']);
+  assert.equal((await api('POST', '/chores/pack', { a: x, b: y })).added, 0); await api('POST', '/chores', { title: 'x', mode: 'fixed' }, 400); delete process.env.CHORE_PACK;
+});
+test('new people can join as you go, and come back', async () => {
+  const ids = (await st()).members.filter(m => m.active).map(m => m.id), all = (await api('POST', '/chores', { title: 'All share', mode: 'rotate', rotation: ids, turn: ids[0] })).id, d = (await api('POST', '/members', { name: 'Dee' })).id, get = async id => (await st()).chores.find(c => c.id === id);
+  assert.deepEqual((await get(all)).rotation, [...ids, d]); const some = (await api('POST', '/chores', { title: 'Some share', mode: 'rotate', rotation: ids, turn: ids[0] })).id, e = (await api('POST', '/members', { name: 'Eve', join: false })).id;
+  assert.ok(!(await get(all)).rotation.includes(e)); await api('POST', '/members', { name: 'dee' }, 409); const f = (await api('POST', '/members', { name: 'Fay' })).id; assert.ok(!(await get(some)).rotation.includes(f), 'partly shared chores are left alone');
+  await api('DELETE', '/members/' + d, {}); assert.ok(!(await get(all)).rotation.includes(d)); assert.equal((await api('POST', '/members', { name: 'Dee' })).id, d); assert.equal((await st()).members.filter(m => m.name === 'Dee').length, 1);
+});

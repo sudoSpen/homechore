@@ -246,3 +246,8 @@ input[type=range]:not([type=checkbox]):not([type=radio]){appearance:auto;-webkit
 dialog.kb[open]{inset:auto 0;top:calc(var(--vt) + var(--vh));translate:0 -100%;max-height:none;animation:none}
 dialog.kb #sheet-body{max-height:calc(var(--vh) - 10px);padding-bottom:20px}
 html.locked{overflow:hidden}
+
+/* Bigger households */
+:root{--p4:#0d7f8c;--p5:#7443c4;--p6:#b8480f;--p7:#4d5d86}[data-theme=dark]{--p4:#6fd3de;--p5:#c0a2ff;--p6:#ffab7d;--p7:#b4c1e6}
+.c4,.bar .c4{background:var(--p4)}.c5,.bar .c5{background:var(--p5)}.c6,.bar .c6{background:var(--p6)}.c7,.bar .c7{background:var(--p7)}
+.face.more{background:var(--tint);color:var(--rim)}.face.more svg{width:22px;height:22px}.crew .face.more{font-size:16px;background:#fff;color:#17213f}.finale .crew{flex-wrap:wrap;justify-content:center;max-width:92vw}

@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright
 from PIL import Image, ImageDraw
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/shots'; os.makedirs(OUT, exist_ok=True)
 data = tempfile.mkdtemp(); PORT = '8099'; U = 'http://localhost:' + PORT; errs = []
-srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver', 'STARTER_RECIPES': '0'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
+srv = subprocess.Popen(['node', 'src/server.js'], cwd=ROOT, env={**os.environ, 'DATA_DIR': data, 'PORT': PORT, 'TZ': 'America/Denver', 'STARTER_RECIPES': '0', 'CHORE_PACK': '1'}, stderr=subprocess.DEVNULL); time.sleep(1.5)
 def api(m, p, b=None, me=''):
     r = urllib.request.Request(U + '/api' + p, method=m, data=json.dumps(b).encode() if b is not None else None, headers={'x-homechore': '1', 'x-member': me, 'content-type': 'application/json'}); return json.load(urllib.request.urlopen(r))
 def art(name, w, h, a, b):  # plain shapes stand in for photos
@@ -89,6 +89,10 @@ try:
                 assert t <= x['y'] and x['y'] + x['height'] <= t + h, (h, t, x); assert abs(q5['y'] + q5['height'] - (t + h)) < 2, q5
             y.screenshot(path=f'{OUT}/43-keyboard.png'); y.click('[data-act=close]'); y.evaluate('keyboard(844, 0)'); assert not y.evaluate("document.querySelector('#sheet').open") and y.evaluate("!document.activeElement.matches('input, textarea, select')")
         y.evaluate("location.hash='shopping'"); y.wait_for_selector('#qi'); y.focus('#qi'); y.locator('.li .grow').first.evaluate('e => e.click()'); y.wait_for_selector('#item-form'); y.focus('[name=name]'); y.click('[data-act=close]'); y.wait_for_timeout(100); assert y.evaluate("!document.activeElement.matches('input, textarea, select')"), 'keyboard came back'; kc.close()
+        z = page(390, 844); z.goto(U); z.click('.big:has-text("Riley")'); tab(z, 'chores'); z.click('[data-act=pack]'); shot(z, '44-pack'); z.click('#pack-form .main'); z.wait_for_selector('text=Added 18 chores'); z.wait_for_selector('.li.card:has-text("Mopping")'); z.locator('.li.card', has_text='Mopping').scroll_into_view_if_needed(); shot(z, '45-added')
+        z.locator('.li.card', has_text='Mopping').locator('.grow').click(); z.wait_for_selector('.doers'); shot(z, '46-mop'); z.click('[data-act=edit-chore]'); assert z.input_value('[name=weeks]') == '2' and z.input_value('[name=wday]') == '6'; shot(z, '47-edit'); z.click('#chore-form button.main'); z.wait_for_selector('text=Chore saved'); mop = next(c for c in api('GET', '/state')['chores'] if c['title'] == 'Mopping'); assert (mop['repeat_type'], mop['repeat_every'], mop['repeat_days'], mop['next_due'], mop['mode']) == ('weeks', 2, [6], '2027-01-09', 'rotate'), mop
+        for who5 in ('Casey', 'Drew', 'Max', 'Noor'): api('POST', '/members', {'name': who5})
+        u = page(390, 844); u.goto(U); u.click('[data-act=new-me]'); u.fill('[name=name]', 'Toby'); shot(u, '48-new'); u.click('#ren-form .main'); u.wait_for_selector('.home'); shot(u, '49-seven'); tab(u, 'chores'); u.locator('.li.card', has_text='Mopping').locator('.grow').click(); u.wait_for_selector('.doers'); assert u.locator('.doer').count() == 7; shot(u, '50-who7')
         s = page(320, 640); s.goto(U); s.click('.big:has-text("Sam")'); q = page(390, 844, reduced_motion='reduce'); q.goto(U); q.click('.big:has-text("Sam")'); tab(q, 'chores'); q.locator('.li.card', has_text='Anyone').locator('.check').first.click(); q.wait_for_selector('#toast >> text=done'); assert q.locator('#party').count() == 0
         for g2, w in ((s, 320), (g, 390), (d, 1280), (page(1920, 1000), 1920)):
             if w == 1920: g2.goto(U); g2.click('.big:has-text("Sam")')

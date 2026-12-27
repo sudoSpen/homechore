@@ -70,3 +70,10 @@ test('every recipe on the notes list has a sound stand-in', async () => {
   const S = (await import('../src/stand-ins.js')).default, L = (await import('../src/starter-recipes.js')).default, { valueOf } = await import('../src/value.js'); eq(Object.keys(S).sort(), L.map(x => x[0]).sort());
   for (const [t, [servings, prep, total, ingredients, steps]] of Object.entries(S)) { const v = valueOf({ servings, ingredients }); assert.ok(steps.length > 1 && prep <= total, t); assert.ok(v && !v.rough && v.health && v.per > .1 && v.per < 9, `${t} ${v?.per}`); for (const l of v.lines) assert.ok(l.known, `${t}: ${l.text}`); }
 });
+test('every few weeks and months', async () => {
+  const w = (n, d) => ({ repeat_type: 'weeks', repeat_every: n, repeat_days: [d] }), m = n => ({ repeat_type: 'months', repeat_every: n });
+  eq(nextDue(w(2, 6), '2027-01-09', '2027-01-09'), '2027-01-23'); eq(nextDue(w(2, 6), '2027-01-10', '2027-01-09'), '2027-01-23', 'a day late keeps Saturday'); eq(nextDue(w(2, 6), '2027-01-08', '2027-01-09'), '2027-01-23', 'a day early'); eq(nextDue(w(2, 6), '2027-01-03', '2027-01-09'), '2027-01-16'); eq(nextDue(w(6, 2), '2027-01-12', '2027-01-12'), '2027-02-23'); eq(nextDue(w(1, 6), '2027-01-04', '2027-01-09'), '2027-01-16', 'never lands on the same due day');
+  eq(nextDue(m(3), '2026-11-30', null), '2027-02-28'); eq(nextDue(m(6), '2027-05-01', '2027-05-01'), '2027-11-01'); eq(nextDue(m(12), '2027-09-04', '2027-09-04'), '2028-09-04');
+  eq(nextTurn({ mode: 'fixed', turn: 'a' }, 'b', 'a'), 'a');
+  const { default: P } = await import('../src/chore-pack.js'), { weekday } = await import('../src/dates.js'); eq(P.length, 18); for (const c of P) { if (c[3] === 'weeks') eq(weekday(c[6]), c[5], c[0]); assert.ok('AB'.includes(c[7])); }
+});
