@@ -172,9 +172,9 @@ function removeMeal(id) {
 /* ---------- chores ---------- */
 // A starter set to try the app with. Editing one keeps it; the rest can be cleared together.
 function addExamples() {
-  const ids = activeMembers().map(m => m.id), t = today(), two = ids.length > 1;
-  const list = [['Dishes', '🍽️', 1, 'days', 1, 0, 0], ['Water the plants', '🪴', 1, 'days', 3, 0, 0], ['Take out the trash', '🗑️', 2, 'days', 7, 1, 0], ['Vacuum the living room', '🧹', 3, 'days', 7, 1, -1], ['Laundry', '🧺', 3, 'days', 4, 1, 1], ['Clean the bathroom', '🛁', 5, 'days', 14, 1, 2], ['Hang the picture frame', '🖼️', 4, 'none', null, 0, null]];
-  tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, turns, due], i) => insert('chores', { id: uid(), title: titleCase(title), emoji, points, repeat_type, repeat_every, mode: turns && two ? 'rotate' : 'anyone', rotation: S(turns && two ? ids : []), turn: turns && two ? ids[i % ids.length] : null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
+  const t = today();
+  const list = [['Dishes', '🍽️', 1, 'days', 1, 0], ['Water the plants', '🪴', 1, 'days', 3, 0], ['Take out the trash', '🗑️', 2, 'days', 7, 0], ['Vacuum the living room', '🧹', 3, 'days', 7, -1], ['Laundry', '🧺', 3, 'days', 4, 1], ['Clean the bathroom', '🛁', 5, 'days', 14, 2], ['Hang the picture frame', '🖼️', 4, 'none', null, null]];
+  tx(() => list.forEach(([title, emoji, points, repeat_type, repeat_every, due]) => insert('chores', { id: uid(), title: titleCase(title), emoji, points, repeat_type, repeat_every, mode: 'anyone', rotation: '[]', turn: null, next_due: due == null ? null : addDays(t, due), example: 1, created_at: Date.now() })));
 }
 function firstExamples() { if (activeMembers().length && !setting('examples_offered')) { setSetting('examples_offered', true); if (!get('SELECT id FROM chores')) addExamples(); } }
 function choreFields(b, old) {
@@ -477,11 +477,11 @@ const packLeft = () => {
 };
 on('POST', '/chores/pack', ({ b }) => tx(() => {
   const left = packLeft(); if (b.skip) { setSetting('chore_pack', PACKS.length); return { added: 0 }; }
-  const people = { A: member(b.a), B: member(b.b) }, ids = activeMembers().map(m => m.id), turns = b.mode !== 'fixed' && ids.length > 1, now = today();
+  const people = { A: member(b.a), B: member(b.b) }, ids = activeMembers().map(m => m.id), turns = b.mode === 'rotate' && ids.length > 1, now = today();
   for (const [name, emoji, points, repeat_type, repeat_every, day, due, who, done_before = ''] of left) {
-    const own = /\{[AB]\}/.test(name), rotate = turns && !own;
+    const own = /\{[AB]\}/.test(name), mode = own || b.mode === 'fixed' ? 'fixed' : turns ? 'rotate' : 'anyone';
     // A daily chore starts today rather than arriving late.
-    insert('chores', { id: uid(), created_at: Date.now(), title: name.replace(/\{([AB])\}/, (_, p) => people[p].name), emoji, points, repeat_type, repeat_every, repeat_days: S(day == null ? [] : [day]), next_due: repeat_type === 'days' ? maxDate(due, now) : due, mode: rotate ? 'rotate' : 'fixed', rotation: S(rotate ? ids : []), turn: people[who].id, done_before });
+    insert('chores', { id: uid(), created_at: Date.now(), title: name.replace(/\{([AB])\}/, (_, p) => people[p].name), emoji, points, repeat_type, repeat_every, repeat_days: S(day == null ? [] : [day]), next_due: repeat_type === 'days' ? maxDate(due, now) : due, mode, rotation: S(mode === 'rotate' ? ids : []), turn: mode === 'anyone' ? null : people[who].id, done_before });
   }
   setSetting('chore_pack', PACKS.length); setSetting('chore_people', { a: people.A.id, b: people.B.id }); return { added: left.length };
 }));
@@ -701,6 +701,11 @@ function rereadBare() {
   enqueue(all("SELECT id,source_url url FROM recipes WHERE deleted=0 AND ingredients='[]' AND source_url<>''"));
 }
 setTimeout(useStandIns, 15000).unref(); // for homes that already had their second try
+// Chores everyone was taking turns on now belong to everyone at once. Runs one time, so turns chosen later are kept.
+if (setting('shared_chores') !== 1) tx(() => {
+  const ids = activeMembers().map(m => m.id); for (const c of all("SELECT * FROM chores WHERE mode='rotate'").map(chore)) if (ids.every(m => c.rotation.includes(m))) update('chores', c.id, { mode: 'anyone', turn: null });
+  setSetting('shared_chores', 1);
+});
 // Meals planned before optional ingredients were marked: work it out from their recipes, once.
 if (setting('optional_marked') !== 1) tx(() => {
   for (const p of all('SELECT * FROM plan WHERE id IN (SELECT plan_id FROM plan_items) AND recipe_id IS NOT NULL')) for (const l of gather([p])) if (l.optional) for (const x of all('SELECT i.id FROM items i JOIN plan_items x ON x.item_id=i.id WHERE x.plan_id=? AND i.key=?', p.id, l.key)) { run('UPDATE plan_items SET optional=1 WHERE plan_id=? AND item_id=?', p.id, x.id); recount(x.id); }
