@@ -71,7 +71,7 @@ function state() {
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"),
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
-    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore),
+    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(c => ({ ...chore(c), last_done: latest(c.id)?.done_on || null })),
     done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
@@ -150,7 +150,7 @@ function choreFields(b, old) {
   if (has(b, 'emoji')) o.emoji = text(b.emoji, 16);
   if (old?.example) o.example = 0;
   if (has(b, 'points')) o.points = int(b.points, 0, 100, 1);
-  if (has(b, 'repeat_type')) o.repeat_type = ['none', 'days', 'weekdays', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
+  if (has(b, 'repeat_type')) o.repeat_type = ['none', 'asneeded', 'days', 'weekdays', 'monthly'].includes(b.repeat_type) ? b.repeat_type : 'none';
   const type = o.repeat_type ?? old?.repeat_type;
   if (has(b, 'repeat_every')) o.repeat_every = int(b.repeat_every, 1, type === 'monthly' ? 31 : 365);
   if (has(b, 'repeat_days')) o.repeat_days = S([...new Set(b.repeat_days)].map(Number).filter(d => d >= 0 && d < 7).sort());
@@ -163,7 +163,8 @@ function choreFields(b, old) {
     const turn = b.turn ?? old?.turn; o.turn = r.includes(turn) ? turn : r[0];
   } else o.turn = null;
   if (has(b, 'next_due')) o.next_due = b.next_due ? day(b.next_due) : null;
-  if (type !== 'none' && !(o.next_due ?? old?.next_due)) o.next_due = today();
+  if (type === 'asneeded') o.next_due = null; // always there, never due
+  else if (type !== 'none' && !(o.next_due ?? old?.next_due)) o.next_due = today();
   return o;
 }
 const latest = id => get('SELECT * FROM completions WHERE chore_id=? AND removed_at IS NULL ORDER BY done_on DESC, logged_at DESC, rowid DESC LIMIT 1', id);
@@ -395,7 +396,7 @@ on('PATCH', '/chores/:id', ({ b, id }) => { update('chores', id, choreFields(b, 
 on('DELETE', '/chores/:id', ({ id }) => { row('chores', id); update('chores', id, { deleted: 1 }); });
 on('POST', '/chores/:id/complete', ({ b, id, actor }) => complete(id, b, actor));
 on('POST', '/chores/:id/skip', ({ id }) => {
-  const c = chore(row('chores', id)); if (c.repeat_type === 'none') throw new Bad('A one-time chore can only be finished or deleted.');
+  const c = chore(row('chores', id)); if (['none', 'asneeded'].includes(c.repeat_type)) throw new Bad('This chore has no due date to skip.');
   update('chores', id, { next_due: nextDue(c, maxToday(c.next_due), c.next_due) });
 });
 const maxToday = d => d && d > today() ? d : today();

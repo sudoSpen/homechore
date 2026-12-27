@@ -29,6 +29,8 @@ try:
         # points go up one at a time
         tab(g, 'chores'); shot(g, '04-chores'); g.click('[data-act=new-chore]'); g.fill('[name=title]', 'Feed the dog'); [g.click('[data-act=bump][data-id="1"]') for _ in range(3)]; g.click('[data-act=bump][data-id="-1"]'); assert g.input_value('[name=points]') == '3'; g.locator('.step').scroll_into_view_if_needed(); shot(g, '05-points'); g.click('#chore-form button.main'); g.wait_for_selector('text=Chore added'); g.wait_for_timeout(300)
         c = next(c for c in api('GET', '/state')['chores'] if c['title'] == 'Feed the Dog'); assert c['points'] == 3
+        g.click('[data-act=new-chore]'); g.fill('[name=title]', 'Wipe counters'); g.select_option('[name=repeat]', 'asneeded'); assert not g.locator('[name=next_due]').is_visible(); shot(g, '37-asneeded'); g.click('#chore-form button.main'); g.wait_for_selector('.li.card:has-text("Wipe Counters")')
+        g.locator('.li.card', has_text='Wipe Counters').locator('.check').click(); g.wait_for_selector('#toast >> text=Wipe Counters done'); g.wait_for_selector('.li.card:has-text("Wipe Counters"):has-text("last done today")'); g.locator('.li.card', has_text='Wipe Counters').scroll_into_view_if_needed(); shot(g, '38-whenever')
         order = [h for h in g.locator('.cols h2').all_inner_texts()]; assert order == ['Overdue', 'Today', 'Whenever', 'Tomorrow', 'Coming up'], order
         # the celebration, frame by frame
         g.locator('.li.card', has_text='Dishes').locator('.check').click(); g.wait_for_selector('#party'); [shot(g, f'06-party-{i}', t) for i, t in enumerate((90, 160, 330))]; g.wait_for_selector('#toast >> text=Dishes done'); shot(g, '07-after', 250)

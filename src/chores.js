@@ -18,7 +18,7 @@ export function nextDue(chore, doneOn, dueBefore) {
     while (d <= base) { m++; d = monthDay(y, m, day); }
     return d;
   }
-  return null; // one-time
+  return null; // one-time, or as needed: comes back with no date
 }
 
 // Whoever did it goes to the back of the line, so covering for someone doesn't cost you a turn.

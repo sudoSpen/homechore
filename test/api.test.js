@@ -132,3 +132,9 @@ test('staples are added and removed one at a time', async () => {
   const r = (await api('POST', '/recipes', { title: 'Noodles', ingredients: '8 oz noodles\n2 tbsp soy sauce' })).id; assert.equal((await api('POST', '/plan', { date: addDays(t, 110), meal: 'dinner', recipe_id: r })).listed, 1);
   await api('POST', '/pantry/remove', { name: 'Soy Sauce' }); assert.ok(!(await has('Soy Sauce'))); const { id } = await api('POST', '/items', { text: 'cumin' }); await api('POST', '/pantry', { name: 'Cumin', item_id: id }); assert.ok(await has('Cumin')); assert.ok(!(await st()).items.some(i => i.id === id)); await api('POST', '/pantry', { name: ' ' }, 400);
 });
+test('as-needed chores never come due and never leave', async () => {
+  const { id } = await api('POST', '/chores', { title: 'Wipe counters', points: 2, repeat_type: 'asneeded', next_due: t }), find = async () => (await st()).chores.find(c => c.id === id);
+  assert.equal((await find()).next_due, null); const a = await api('POST', `/chores/${id}/complete`, {}); await api('POST', `/chores/${id}/complete`, {}); let c = await find(); assert.ok(c); assert.equal(c.next_due, null); assert.equal(c.last_done, t);
+  assert.equal((await api('GET', '/completions')).rows.filter(r => r.chore_id === id).length, 2); await api('DELETE', '/completions/' + a.id, {}); assert.ok(await find()); await api('POST', `/chores/${id}/skip`, {}, 400);
+  await api('PATCH', '/chores/' + id, { repeat_type: 'days', repeat_every: 7 }); assert.equal((await find()).next_due, t); await api('PATCH', '/chores/' + id, { repeat_type: 'asneeded', next_due: t }); assert.equal((await find()).next_due, null);
+});
