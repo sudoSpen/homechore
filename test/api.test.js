@@ -106,3 +106,8 @@ test('items and their stores are remembered', async () => {
   const r = (await api('POST', '/recipes', { title: 'Garlic pasta', ingredients: '3 cloves garlic, minced' })).id; await api('POST', '/plan', { date: addDays(t, 80), meal: 'dinner', recipe_id: r }); assert.equal((await find()).store_id, store, 'planned meals use the remembered store');
   await api('POST', '/items/forget', { key: 'garlic' }); assert.equal(await known(), undefined);
 });
+test('every snack reaches the shopping list', async () => {
+  const D = addDays(t, 90), plain = (await api('POST', '/recipes', { title: 'Mystery bites', tags: ['snack'] })).id, has = async n => (await st()).items.some(i => i.name === n);
+  await api('PATCH', '/settings', { auto_list: false }); const a = await api('POST', '/plan', { date: D, meal: 'snack', recipe_id: plain }); await api('POST', '/plan', { date: D, meal: 'snack', title: 'Pretzels' }); await api('POST', '/plan', { date: D, meal: 'dinner', title: 'Eating out' });
+  assert.ok(await has('Mystery bites')); assert.ok(await has('Pretzels')); assert.ok(!(await has('Eating out'))); await api('DELETE', '/plan/' + a.id, {}); assert.ok(!(await has('Mystery bites'))); await api('PATCH', '/settings', { auto_list: true });
+});

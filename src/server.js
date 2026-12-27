@@ -96,12 +96,14 @@ const remember = (key, name, bought = 0) => run('INSERT INTO item_memory(key,nam
 const upFirst = t => t[0].toUpperCase() + t.slice(1);
 // Planning a meal shops for it, except for pantry staples.
 function listMeal(p, actor) {
-  if (p.date < today() || !setting('auto_list', true)) return 0;
-  if (!p.recipe_id) { // "Granola bars" typed in as a snack is something to buy; "Eating out" for dinner isn't
-    if (p.meal !== 'snack') return 0; const i = parseIngredient(p.title); addItem({ name: upFirst(i.name), amounts: i.q == null ? [] : [{ q: i.q, u: i.u }], actor, plan: { ...p, title: 'Snacks' } });
+  // Snacks always go on the list, even with automatic shopping for meals turned off.
+  if (p.date < today() || (p.meal !== 'snack' && !setting('auto_list', true))) return 0;
+  const every = p.recipe_id ? gather([p]) : [], need = every.filter(l => !l.pantry);
+  if (!need.length) { // nothing to buy by ingredient: a snack goes on by name, but "Eating out" for dinner doesn't
+    if (p.meal !== 'snack') { if (every.length) update('plan', p.id, { listed_at: Date.now() }); return 0; }
+    const i = parseIngredient(p.title); addItem({ name: upFirst(i.name), amounts: i.q == null ? [] : [{ q: i.q, u: i.u }], actor, plan: { ...p, title: 'Snacks' } });
     listChanged(actor, i.name, 'added'); update('plan', p.id, { listed_at: Date.now() }); return 1;
   }
-  const every = gather([p]), need = every.filter(l => !l.pantry); if (!every.length) return 0;
   for (const l of need) { addItem({ name: upFirst(l.name), amounts: l.amounts, section: l.section, actor, plan: p }); listChanged(actor, l.name, 'added'); }
   update('plan', p.id, { listed_at: Date.now() }); return need.length;
 }
