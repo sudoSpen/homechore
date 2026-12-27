@@ -19,7 +19,7 @@ const plus = (s, n) => new Date(D(s).getTime() + n * 864e5).toISOString().slice(
 const near = d => { const n = gap(d, S.today); return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n === -1 ? 'Yesterday' : n > 1 && n < 7 ? fmt(d, { weekday: 'long' }) : fmt(d, { weekday: 'short', month: 'short', day: 'numeric' }); };
 const agoText = d => { const n = gap(S.today, d); return n < 1 ? 'today' : n === 1 ? 'yesterday' : n < 14 ? n + ' days ago' : n < 60 ? Math.round(n / 7) + ' weeks ago' : Math.round(n / 30) + ' months ago'; };
 const weekStart = d => plus(d, -((D(d).getUTCDay() - S.settings.week_start + 7) % 7));
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], weekDays = () => DAYS.map((_, i) => (i + S.settings.week_start) % 7).map(i => [String(i), DAYS[i]]); // in the household's order
 const n = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
 const mins = m => !m ? '' : m < 60 ? m + ' min' : `${Math.floor(m / 60)} hr${m % 60 ? ' ' + m % 60 + ' min' : ''}`;
 
@@ -286,10 +286,10 @@ function choreSheet(c) {
   openSheet(c ? 'Edit chore' : 'New chore', `<form id="chore-form" data-id="${c?.id || ''}">
     <label class="f">Name<input name="title" required maxlength="100" value="${esc(e.title)}" placeholder="Take out the trash" autocomplete="off"></label>
     <label class="f">Repeats<select name="repeat">${options([['none', 'One time'], ['asneeded', 'As needed, no due date'], ['d1', 'Every day'], ['weekdays', 'On certain days of the week'], ['d7', 'Weekly'], ['d14', 'Every 2 weeks'], ['weeks', 'Every few weeks, on a set day'], ['monthly', 'Monthly'], ['months', 'Every few months'], ['yearly', 'Yearly'], ['days', 'Every so many days']], e.repeat_type === 'months' && e.repeat_every === 12 ? 'yearly' : e.repeat_type === 'days' ? ({ 1: 'd1', 7: 'd7', 14: 'd14' }[e.repeat_every] || 'days') : e.repeat_type)}</select><small data-show="asneeded">Stays under Whenever, ready to check off any time.</small><small data-show="d1 d7 d14 days months yearly">Counted from the day it was last done.</small></label>
-    <div class="two" data-show="weeks"><label class="f">Weeks between<input name="weeks" type="number" inputmode="numeric" min="1" max="52" value="${e.repeat_type === 'weeks' ? e.repeat_every : 2}"></label><label class="f">Day<select name="wday">${options(DAYS.map((d, i) => [String(i), d]), String(e.repeat_type === 'weeks' ? e.repeat_days[0] : 6))}</select></label></div>
+    <div class="two" data-show="weeks"><label class="f">Weeks between<input name="weeks" type="number" inputmode="numeric" min="1" max="52" value="${e.repeat_type === 'weeks' ? e.repeat_every : 2}"></label><label class="f">Day<select name="wday">${options(weekDays(), String(e.repeat_type === 'weeks' ? e.repeat_days[0] : 6))}</select></label></div>
     <label class="f" data-show="months">Months between<input name="months" type="number" inputmode="numeric" min="1" max="36" value="${e.repeat_type === 'months' ? e.repeat_every : 3}"></label>
     <label class="f" data-show="days">Days between<input name="every" type="number" inputmode="numeric" min="1" max="365" value="${e.repeat_type === 'days' ? e.repeat_every : 3}"></label>
-    <div class="f" data-show="weekdays" role="group" aria-label="Days">Days${picks('days', DAYS.map((d, i) => [i, d]), e.repeat_days, 'checkbox')}</div>
+    <div class="f" data-show="weekdays" role="group" aria-label="Days">Days${picks('days', weekDays(), (e.repeat_days || []).map(String), 'checkbox')}</div>
     <label class="f" data-show="none d1 d7 d14 days weekdays weeks monthly months yearly"><span data-due>Next due</span><input name="next_due" type="date" value="${e.next_due || ''}"></label>
     <div class="f" role="group" aria-label="Who does it">Who does it${picks('mode', [['anyone', 'Anyone'], ['rotate', 'Take turns'], ['fixed', 'Always the same person']], e.mode)}</div>
     <div class="f" data-rot role="group" aria-label="Taking turns">Taking turns${picks('rotation', active().map(m => [m.id, m.name]), rot, 'checkbox')}</div>

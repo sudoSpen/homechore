@@ -226,3 +226,7 @@ test('cooking timers reach a locked phone, unless stopped', async () => {
   await api('POST', '/timers', { id: 't1', label: 'Rice, step 2', until: Date.now() + 40 }); await api('POST', '/timers', { id: 't2', label: 'Never', until: Date.now() + 60 }); await api('POST', '/timers/t2/stop', {}); await api('POST', '/timers', { id: 't3', until: 5 }, 400);
   await new Promise(r => setTimeout(r, 200)); assert.deepEqual(sent.map(x => [x.title, x.body]), [['Timer done', 'Rice, step 2']]); webpush.sendNotification = real; await api('POST', '/push/unsubscribe', { endpoint: 'https://push.example/cook' });
 });
+test('the week runs Monday to Sunday unless changed', async () => {
+  assert.equal((await st()).settings.week_start, 1); const t = (await st()).today, { weekday } = await import('../src/dates.js'), back = (weekday(t) + 6) % 7, id = (await api('POST', '/chores', { title: 'Week edge', points: 7, repeat_type: 'asneeded' })).id, week = async () => (await api('GET', '/scores')).week[me]?.points || 0;
+  const w0 = await week(); await api('POST', `/chores/${id}/complete`, { member_id: me, done_on: addDays(t, -back) }); assert.equal(await week() - w0, 7, 'Monday counts'); await api('POST', `/chores/${id}/complete`, { member_id: me, done_on: addDays(t, -back - 1) }); assert.equal(await week() - w0, 7, 'the Sunday before does not');
+});

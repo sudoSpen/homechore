@@ -36,7 +36,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)), ...pricesFor(i) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 0), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 1), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
 /* ---------- what recipes cost and how healthy they are ---------- */
@@ -85,7 +85,7 @@ function state() {
   };
 }
 function scores() {
-  const t = today(), start = addDays(t, -((weekday(t) - setting('week_start', 0) + 7) % 7));
+  const t = today(), start = addDays(t, -((weekday(t) - setting('week_start', 1) + 7) % 7));
   const since = d => Object.fromEntries(all('SELECT member_id, SUM(points) points, COUNT(*) count FROM completions WHERE removed_at IS NULL AND done_on>=? GROUP BY member_id', d).map(r => [r.member_id, { points: r.points, count: r.count }]));
   return { week: since(start), month: since(t.slice(0, 8) + '01'), all: since('0000-00-00') };
 }
@@ -408,7 +408,7 @@ on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'thaw_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.thaw_at)) throw new Bad('Pick a valid time.'); setSetting('thaw_at', b.thaw_at); }
   if (has(b, 'thaw_lead')) setSetting('thaw_lead', int(b.thaw_lead, 0, 1, 0));
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
-  if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 0));
+  if (has(b, 'week_start')) setSetting('week_start', int(b.week_start, 0, 6, 1));
   if (has(b, 'default_store')) setSetting('default_store', b.default_store ? row('stores', b.default_store).id : null);
   for (const k of ['w_cost', 'w_health']) if (has(b, k)) setSetting(k, int(b[k], 0, 2, 1));
   if (has(b, 'auto_list')) setSetting('auto_list', !!b.auto_list);
