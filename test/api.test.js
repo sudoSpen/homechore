@@ -171,3 +171,10 @@ test('new people can join as you go, and come back', async () => {
   assert.ok(!(await get(all)).rotation.includes(e)); await api('POST', '/members', { name: 'dee' }, 409); const f = (await api('POST', '/members', { name: 'Fay' })).id; assert.ok(!(await get(some)).rotation.includes(f), 'partly shared chores are left alone');
   await api('DELETE', '/members/' + d, {}); assert.ok(!(await get(all)).rotation.includes(d)); assert.equal((await api('POST', '/members', { name: 'Dee' })).id, d); assert.equal((await st()).members.filter(m => m.name === 'Dee').length, 1);
 });
+test('pasted meals keep what is planned unless told to replace it', async () => {
+  await api('POST', '/plan/parse', { text: 'nothing here' }, 422); const d = '2031-03-03', at = async m => (await st()).plan.filter(p => p.date === d && p.meal === m).map(p => p.title), r = (await api('POST', '/recipes', { title: 'Paste Test Pie', ingredients: ['2 cups flour'] })).id;
+  const go = (meals, replace) => api('POST', '/plan/paste', { meals: meals.map(([meal, title]) => ({ date: d, meal, title })), replace });
+  assert.deepEqual(await go([['lunch', 'leftovers'], ['dinner', 'paste test pie'], ['dinner', '']]), { added: 2, kept: 0 }); assert.equal((await st()).plan.find(p => p.date === d && p.meal === 'dinner').recipe_id, r);
+  assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']]), { added: 0, kept: 2 }); assert.deepEqual(await at('dinner'), ['Paste Test Pie']);
+  assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']], true), { added: 1, kept: 1 }); assert.deepEqual(await at('dinner'), ['Soup']);
+});

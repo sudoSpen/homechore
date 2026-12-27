@@ -8,6 +8,7 @@ import { importRecipe, parseShared, download, imageExt, safeUrl, ImportError } f
 import { titleCase } from './names.js';
 import { valueOf, cleanNutrition } from './value.js';
 import STARTERS, { SNACKS, OLD_SNACKS } from './starter-recipes.js';
+import { parseWeek } from './week.js';
 import PACKS from './chore-pack.js';
 import STAND_INS from './stand-ins.js';
 import { publicKey, notify, notifyOthers, listChanged } from './push.js';
@@ -504,6 +505,19 @@ on('PATCH', '/plan/:id', ({ b, id }) => tx(() => { const p = row('plan', id), o 
   if (o.servings && from && o.servings !== from) for (const x of all('SELECT * FROM plan_items WHERE plan_id=?', id)) { run('UPDATE plan_items SET amounts=? WHERE plan_id=? AND item_id=?', S(J(x.amounts).map(a => ({ ...a, q: a.q * o.servings / from }))), id, x.item_id); recount(x.item_id); }
 }));
 on('DELETE', '/plan/:id', ({ id }) => tx(() => { row('plan', id); return { unlisted: removeMeal(id) }; }));
+const mainAt = (date, meal) => get('SELECT * FROM plan WHERE date=? AND meal=? AND extra=0 ORDER BY created_at LIMIT 1', date, meal);
+on('POST', '/plan/parse', ({ b }) => { const r = parseWeek(b.text, today()); if (!r.days.length) throw new Bad('I couldn’t find any days in that. Put each day on its own line, like “Monday”, with its meals under it.', 422); return r; });
+// Adds a pasted list. A meal named exactly like a saved recipe uses it. Meals already planned stay unless "replace" is on.
+on('POST', '/plan/paste', ({ b }) => tx(() => {
+  const meals = (Array.isArray(b.meals) ? b.meals : []).slice(0, 60), recipes = new Map(all('SELECT id,title,tags FROM recipes WHERE deleted=0').filter(r => !J(r.tags).includes('snack')).map(r => [r.title.toLowerCase(), r.id])); let added = 0, kept = 0;
+  for (const m of meals) {
+    const title = text(m.title, 120), date = day(m.date), meal = m.meal === 'lunch' ? 'lunch' : 'dinner'; if (!title) continue;
+    const old = mainAt(date, meal);
+    if (old) { if (!b.replace || old.title.toLowerCase() === title.toLowerCase()) { kept++; continue; } removeMeal(old.id); }
+    savePlan(planEntry({ date, meal, title, recipe_id: recipes.get(title.toLowerCase()), extra: false })); added++;
+  }
+  return { added, kept };
+}));
 on('POST', '/plan/fill', ({ b, actor }) => tx(() => {
   const from = day(b.from) < today() ? today() : b.from, to = day(b.to); if (diffDays(to, from) > 31) throw new Bad('Plan up to a month at a time.');
   const ids = [];
@@ -521,7 +535,7 @@ on('GET', '/ingredients', ({ q }) => {
   return { lines: gather(e), entries: e.map(({ id, title, date, meal }) => ({ id, title, date, meal })) };
 });
 
-const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse']);
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse']);
 on('POST', '/push/subscribe', ({ b, actor }) => {
   member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
   if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');

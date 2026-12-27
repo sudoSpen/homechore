@@ -78,3 +78,10 @@ test('every few weeks and months', async () => {
   const { default: P } = await import('../src/chore-pack.js'), { weekday } = await import('../src/dates.js'), all = P.flat(); eq(P.map(x => x.length), [18, 45]); eq(new Set(all.map(c => c[0])).size, 63);
   for (const c of all) { if (c[5] != null) eq(weekday(c[6]), c[5], c[0]); assert.ok('AB'.includes(c[7])); eq(c[6] == null, c[3] === 'asneeded', c[0]); }
 });
+test('a pasted list of meals', async () => {
+  const { parseWeek } = await import('../src/week.js');
+  const a = parseWeek('SATURDAY\nLunch: leftovers\nDinner: Corner Shop - Sesame Chicken\n\nSUNDAY\nLunch: frozen meal- fridge purge \nDinner:  Completos\n\nMONDAY\nDinner: Wings? - \nTuesday\nLunch:\nSaturday\nDinner: Fend for Self -\nSunday\nDinner: Chuck a Rama', '2026-12-27');
+  eq(a.days, [{ date: '2026-12-26', lunch: 'Leftovers', dinner: 'Corner Shop - Sesame Chicken' }, { date: '2026-12-27', lunch: 'Frozen Meal - Fridge Purge', dinner: 'Completos' }, { date: '2026-12-28', lunch: '', dinner: 'Wings?' }, { date: '2027-01-02', lunch: '', dinner: 'Fend for Self' }, { date: '2027-01-03', lunch: '', dinner: 'Chuck a Rama' }]);
+  eq(parseWeek('**Mon, Dec 28**\n- stir-fry\nTue: tacos\nWed 12/30 - Sunday roast\nBreakfast: eggs\nThurs\nSunday roast', '2026-12-27'), { days: [{ date: '2026-12-28', lunch: '', dinner: 'Stir-Fry' }, { date: '2026-12-29', lunch: '', dinner: 'Tacos' }, { date: '2026-12-30', lunch: '', dinner: 'Sunday Roast' }, { date: '2026-12-31', lunch: '', dinner: 'Sunday Roast' }], skipped: ['Eggs'] });
+  eq(parseWeek('hello', '2026-12-27').days, []); eq(parseWeek('Wed\nsoup', '2026-12-27').days[0].date, '2026-12-30'); eq(parseWeek('Thu\nsoup', '2026-12-27').days[0].date, '2026-12-24');
+});
