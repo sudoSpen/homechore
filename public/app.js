@@ -86,14 +86,18 @@ function toast(msg, label, fn, person, extra) {
 const sheet = $('#sheet'), sheetBody = $('#sheet-body');
 function openSheet(title, html, tools = '') {
   if (ui.cook) leaveCook();
+  if (ui.onRecipe && sheet.open) ui.back = { ...ui.onRecipe, serv: ui.serv, top: sheetBody.scrollTop }; ui.onRecipe = null;
   sheetBody.innerHTML = `<div class="sh"><h2 id="sheet-title">${esc(title)}</h2>${tools}<button class="icon" data-act="close" aria-label="Close">${I.x}</button></div>${html}`;
   sheet.setAttribute('aria-labelledby', 'sheet-title'); if (!sheet.open) { hideKeyboard(); sheet.showModal(); } document.documentElement.classList.add('locked'); sheetBody.scrollTop = 0; ui.sheet = null;
 }
 // Closing also puts the keyboard away. Closing a dialog hands focus back to where it was, which could reopen it.
 const hideKeyboard = () => { const f = document.activeElement; if (f?.matches?.('input, textarea, select')) f.blur(); };
-const closeSheet = () => { if (!sheet.open) return; hideKeyboard(); sheet.close(); hideKeyboard(); };
-sheet.addEventListener('close', () => { ui.sheet = null; if (ui.cook && !sheet.open) leaveCook(); document.body.append($('#timers')); if (!sheet.open) ui.forMeal = null; hideKeyboard(); sheet.classList.remove('kb'); document.documentElement.classList.remove('locked'); document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
-sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
+// Anything opened from a recipe goes back to that recipe when it's closed, at the same spot.
+const goBack = async () => { const b = ui.back; if (!b || ui.cook) return closeSheet(); hideKeyboard(); ui.back = null; await recipeSheet(b.id, b.serv); if (ui.onRecipe?.id === b.id) sheetBody.scrollTop = b.top; else closeSheet(); };
+sheet.addEventListener('cancel', e => { if (ui.back && !ui.cook) { e.preventDefault(); goBack(); } });
+const closeSheet = () => { ui.back = ui.onRecipe = null; if (!sheet.open) return; hideKeyboard(); sheet.close(); hideKeyboard(); };
+sheet.addEventListener('close', () => { ui.sheet = null; if (!sheet.open) ui.back = ui.onRecipe = null; if (ui.cook && !sheet.open) leaveCook(); document.body.append($('#timers')); if (!sheet.open) ui.forMeal = null; hideKeyboard(); sheet.classList.remove('kb'); document.documentElement.classList.remove('locked'); document.body.append($('#toast')); wake(false); sheetBody.innerHTML = ''; });
+sheet.addEventListener('click', e => { if (e.target === sheet) goBack(); });
 // With the keyboard up, an iPhone shrinks and slides the visible area without telling the layout.
 // Pin the sheet to what can actually be seen, so its top and the X never slide out of reach.
 if (window.visualViewport) {
@@ -354,7 +358,7 @@ async function recipeSheet(id, servings) {
     ${r.steps.length ? block('Steps', `<ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>`) : ''}${r.notes ? block('Notes', `<p style="white-space:pre-wrap">${esc(r.notes)}</p>`) : ''}
     ${'wakeLock' in navigator ? '<div class="list"><label class="sw"><span>Keep the screen on while cooking</span><input type="checkbox" id="wake" role="switch"></label></div>' : ''}`,
     `<button class="icon ${r.favorite ? 'late' : ''}" data-act="fav" aria-pressed="${r.favorite}" aria-label="Favorite">${r.favorite ? I.heart.replace('<svg', '<svg style="fill:currentColor"') : I.heart}</button><button class="icon" data-act="edit-recipe" aria-label="Edit recipe">${I.edit}</button>`);
-  drawIng();
+  drawIng(); ui.back = null; ui.onRecipe = { id: r.id };
 }
 /* ---------- cooking: one big step at a time, with timers ---------- */
 let timers = store.get('timers', []).filter(t => t.until > Date.now() - 36e5), ticking = null, sound = null;
@@ -583,7 +587,7 @@ const shopped = r => r?.listed ? `. ${n(r.listed, 'item')} added to shopping` : 
 const planned = (r, date, meal, extra, offer = true) => { closeSheet(); meal === 'snack' ? toast(`Snack added${shopped(r)}`) : extra ? toast(`Added to ${meal}: ${near(date)}${shopped(r)}`) : offer ? toast(`Planned for ${near(date)}${shopped(r)}`, 'Add a side', () => pickSheet(date, meal, true)) : toast(`Planned for ${near(date)}`); };
 const twice = (el, label) => { if (el.dataset.sure) return true; el.dataset.sure = 1; const t = el.textContent; el.textContent = label; setTimeout(() => { delete el.dataset.sure; el.textContent = t; }, 3500); return false; };
 const A = {
-  close: closeSheet, retry: () => refresh(), settings: settingsSheet,
+  close: goBack, retry: () => refresh(), settings: settingsSheet,
   another(e) { const l = document.createElement('label'); l.className = 'f'; l.innerHTML = 'Who else?<input name="names" maxlength="30" autocomplete="off">'; e.before(l); $('input', l).focus(); },
   'new-me': () => renameSheet('members'),
   iam: e => { ui.whose = {}; me = e.dataset.id; store.set('me', me); route(); }, switch: () => { me = null; store.set('me', null); pushOff().finally(() => { closeSheet(); render(); }); },
@@ -692,7 +696,7 @@ document.addEventListener('submit', async e => {
   if (f.id === 'quick') { const t = f.text.value.trim(); if (!t) return; f.text.value = ''; $('#again').innerHTML = againHtml(''); shop('POST', '/items', { id: uid(), text: t, store_id: ui.store }); return; }
   const fn = F[f.id], btn = $('button.main', f) || $('button', f), err = $('.err', f); if (!fn || btn?.disabled) return;
   if (err) err.textContent = ''; const label = btn?.innerHTML; if (btn) { btn.disabled = true; if (f.id === 'import-form') btn.textContent = 'Getting the recipe…'; }
-  try { const msg = await fn(f, vals(f)); if (typeof msg === 'string') { await refresh(); closeSheet(); toast(msg); } }
+  try { const msg = await fn(f, vals(f)); if (typeof msg === 'string') { await refresh(); if (ui.back && ['recipe-form', 'price-form'].includes(f.id)) await goBack(); else closeSheet(); toast(msg); } }
   catch (x) { if (!(x instanceof Offline) && !x.status) console.error(x); if (err) { err.textContent = x.message; err.scrollIntoView({ block: 'nearest' }); } else toast(x.message); }
   finally { if (btn?.isConnected) { btn.disabled = false; if (btn.innerHTML !== label) btn.innerHTML = label; } }
 });
