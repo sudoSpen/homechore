@@ -445,7 +445,7 @@ function drawCook() {
   $('#cook').innerHTML = `<div class="cookbar"><i style="width:${i / last * 100}%"></i></div><p class="soft" aria-live="polite">${i ? `Step ${i} of ${last}` : 'Before you start'}</p>
     <div class="cookbody">${step ? `<p class="bigstep">${esc(step)}</p>${times.length ? `<div class="cooktimes">${times.map(t => `<button class="btn" data-act="timer" data-secs="${t.secs}" data-id="${i}">Start ${esc(clockText(t.secs))}${times.length > 1 || /to|-|–/.test(t.text) ? `<small>${esc(t.text)}</small>` : ''}</button>`).join('')}</div>` : ''}${uses.length ? `<ul class="uses">${uses.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}`
       : `<h3 class="bighead">Get everything out</h3>${lines.length ? `<div class="gather">${lines.map((l, n) => /:\s*$/.test(l) ? `<h4>${esc(l)}</h4>` : `<label><input type="checkbox" data-got="${n}" ${got.includes(n) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>` : '<p class="soft">This recipe has no ingredients saved.</p>'}`}
-      ${i ? '<form id="timer-form"><label for="tmin">Another timer</label><input id="tmin" name="min" type="number" inputmode="numeric" min="1" max="1440" placeholder="Minutes" required><button class="btn">Start</button></form>' : ''}</div>
+      ${i ? '<details class="owntimer"><summary>Add your own timer (optional)</summary><form id="timer-form"><label for="tmin">Minutes</label><input id="tmin" name="min" type="number" inputmode="numeric" min="1" max="1440" required><button class="btn">Start</button></form></details>' : ''}</div>
     <div class="cooknav"><button class="btn" data-act="cook-go" data-id="-1" ${i ? '' : 'disabled'}>Back</button><button class="btn main" data-act="${i === last ? 'cook-done' : 'cook-go'}" data-id="1">${i === last ? 'All done' : i ? 'Next step' : 'Start'}</button></div>`;
   sheetBody.scrollTop = 0;
 }
@@ -776,7 +776,7 @@ const F = {
     recipeForm(r.recipe, r.recipe.found ? '' : 'That page doesn’t share its recipe in a form HomeChore can read. The link is saved here, so you can paste in the ingredients and steps.'); return false;
   },
   async 'kroger-form'(f, v) { storesSheet((await api('POST', '/kroger/connect', v, 30000)).stores); }, async 'price-form'(f, v) { await api('POST', '/prices', { ...v, amount: v.amount || '1', name: f.dataset.name }); return v.price ? 'Price saved' : 'Back to the estimate'; },
-  async 'timer-form'(f, v) { const m = Number(v.min); if (m > 0) startTimer(m * 60, `${ui.cook.r.title}, step ${ui.cook.i}`); f.reset(); hideKeyboard(); },
+  async 'timer-form'(f, v) { const m = Number(v.min); if (m > 0) startTimer(m * 60, `${ui.cook.r.title}, step ${ui.cook.i}`); f.reset(); f.closest('details').open = false; hideKeyboard(); },
   async 'add-form'(f, v) { const name = (v.name || '').trim(), q = Number(v.qty); if (!name) { f.name.focus?.(); throw new Error('Type an item, or tap Add next to one below.'); }
     shop('POST', '/items', { id: uid(), text: name, store_id: ui.store, ...(q > 0 && (q !== 1 || v.unit) ? { amount: `${q} ${v.unit}`.trim() } : {}) }); f.reset(); hideKeyboard(); drawPast(); toast(`Added ${name}`); },
   async 'paste-week'(f, v) { weekSheet(await api('POST', '/plan/parse', { text: v.text })); },
