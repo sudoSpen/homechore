@@ -76,8 +76,8 @@ function state() {
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()), kroger_ready: !!lent,
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
-    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(chore).map(c => ({ ...c, last_done: latest(c.id)?.done_on || c.done_before || null })),
-    done_today: all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL', t),
+    chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(listed),
+    done_today: doneOn(t),
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     chore_pack: (l => l.length ? { count: l.length, who: setting('chore_people', null), ...Object.fromEntries(['A', 'B'].map(p => [p.toLowerCase(), [...new Set(l.filter(c => c[7] === p).map(c => c[0].replace(/^\{.\} /, '')))]])) } : null)(packLeft()),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
@@ -214,6 +214,8 @@ function choreFields(b, old) {
   else if (type !== 'none' && !(o.next_due ?? old?.next_due)) o.next_due = today();
   return o;
 }
+const listed = c => ({ ...chore(c), last_done: latest(c.id)?.done_on || c.done_before || null });
+const doneOn = d => all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL ORDER BY logged_at, rowid', d);
 const latest = id => get('SELECT * FROM completions WHERE chore_id=? AND removed_at IS NULL ORDER BY done_on DESC, logged_at DESC, rowid DESC LIMIT 1', id);
 const afterDone = (c, memberId, doneOn, dueBefore, turnBefore) => ({ next_due: nextDue(c, doneOn, dueBefore), turn: nextTurn(c, memberId, turnBefore), archived: c.repeat_type === 'none' ? 1 : 0 });
 function complete(id, b, actor) {
@@ -228,7 +230,7 @@ function complete(id, b, actor) {
     if (c.mode === 'each') update('chores', id, { round: c.round + 1 });
   });
   notifyOthers(actor || who.id, 'done', { title: 'Chore done', body: us.length > 1 ? `“${c.title}” is done, counted for ${us.length === 2 ? 'both of you' : 'everyone on it'}` : who.id === (actor || who.id) ? `${who.name} finished “${c.title}”` : `“${c.title}” was logged for ${who.name}`, url: '/#chores', tag: 'done-' + cid });
-  return { id: cid };
+  const now = row('chores', id); return { id: cid, chore: now.archived ? null : listed(now), done: doneOn(today()).filter(d => d.chore_id === id) };
 }
 
 /* ---------- recipes ---------- */

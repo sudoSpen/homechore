@@ -139,6 +139,15 @@ test('as-needed chores never come due and never leave', async () => {
   assert.equal((await api('GET', '/completions')).rows.filter(r => r.chore_id === id).length, 2); await api('DELETE', '/completions/' + a.id, {}); assert.ok(await find()); await api('POST', `/chores/${id}/skip`, {}, 400);
   await api('PATCH', '/chores/' + id, { repeat_type: 'days', repeat_every: 7 }); assert.equal((await find()).next_due, t); await api('PATCH', '/chores/' + id, { repeat_type: 'asneeded', next_due: t }); assert.equal((await find()).next_due, null);
 });
+test('one check-off finishes a chore for everyone, whoever it belongs to', async () => {
+  const b = (await api('POST', '/members', { name: 'Helper', join: false })).id, a = (await st()).members.find(m => m.active && m.id !== b).id;
+  for (const mode of ['anyone', 'each', 'rotate', 'fixed']) for (const o of [{ repeat_type: 'days', repeat_every: 1 }, { repeat_type: 'asneeded' }, { repeat_type: 'none' }]) {
+    const { id } = await api('POST', '/chores', { title: 'One and done', next_due: t, mode, rotation: [a, b], turn: a, ...o }), r = await api('POST', `/chores/${id}/complete`, { member_id: b }), s = await st(), c = s.chores.find(x => x.id === id), what = `${mode} ${o.repeat_type}`;
+    assert.ok(o.repeat_type === 'none' ? !c && r.chore === null : !c.next_due || c.next_due > t, what); if (c) assert.deepEqual(r.chore, c, what);
+    assert.deepEqual(r.done, s.done_today.filter(d => d.chore_id === id), what); assert.equal(r.done.length, mode === 'each' ? 2 : 1, what); await api('DELETE', '/chores/' + id);
+  }
+  await api('DELETE', `/members/${b}`);
+});
 test('a chore finished yesterday can be logged today', async () => {
   const y = addDays(t, -1), mk = o => api('POST', '/chores', { title: 'Late one', points: 2, next_due: y, ...o }), due = async id => (await st()).chores.find(c => c.id === id).next_due;
   const daily = (await mk({ repeat_type: 'days', repeat_every: 1 })).id; await api('POST', `/chores/${daily}/complete`, { done_on: y }); assert.equal(await due(daily), t, 'today still needs doing');

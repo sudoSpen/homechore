@@ -169,6 +169,8 @@ h1{font-size:37px;font-weight:850;letter-spacing:-.01em}h2{font-weight:750;font-
 [data-theme=dark] .h0{--tile:#7a392f}[data-theme=dark] .h1{--tile:#75591a}[data-theme=dark] .h2{--tile:#3d528f}[data-theme=dark] .h3{--tile:#256846}[data-theme=dark] .h4{--tile:#7d3859}
 .li.card .check{order:9;margin:0 -7px 0 0;width:50px;height:50px}.li.card .check i{width:38px;height:38px;border-width:3px;border-color:var(--rim)}.li.card .check svg{width:23px;height:23px}
 .li.card .check.on i{background:var(--done);border-color:var(--done);animation:pop .42s cubic-bezier(.3,1.9,.5,1)}.check:active i{transform:scale(.82)}.check.sq.on i{animation:pop .3s cubic-bezier(.3,1.7,.5,1)}
+.li.card.later,.li.card.finished{box-shadow:none}.li.card.later .check i{border-width:2px;border-color:var(--soft)}
+.li.card.finished{background:none;border:2px solid var(--edge)}.li.card.finished .t{color:var(--soft);text-decoration:line-through}.li.card.finished .blob{filter:grayscale(1);opacity:.6}.li.card.finished .check i{animation:none}
 .pts{border-radius:11px;font-size:16px;font-weight:750;padding:7px 9px;transform:rotate(-3deg)}
 .li.card.yay{animation:yay .55s cubic-bezier(.3,1.6,.5,1)}.li.card.yay .blob{animation:spin .6s cubic-bezier(.3,1.4,.5,1)}
 .li.card.bye{height:0!important;min-height:0;padding-block:0;margin-bottom:-10px;opacity:0;transform:translateX(60px) rotate(3deg);transition:all .28s ease-in;overflow:hidden}
