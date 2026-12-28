@@ -71,7 +71,7 @@ function state() {
   return {
     version: VERSION, today: t, sections: SECTIONS, tags: TAGS, push_key: publicKey, settings: settings(),
     members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
-    stores: all('SELECT * FROM stores ORDER BY position'),
+    stores: all('SELECT * FROM stores ORDER BY position'), topics: all('SELECT * FROM topics ORDER BY starts DESC LIMIT 60'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()), kroger_ready: !!lent,
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
@@ -417,6 +417,14 @@ on('DELETE', '/members/:id', ({ id }) => tx(() => {
     update('chores', c.id, rot.length > 1 ? { rotation: S(rot), turn } : { rotation: '[]', mode: 'anyone', turn: null });
   }
 }));
+function topicFields(b, old) {
+  const o = { title: has(b, 'title') || !old ? need(text(b.title, 120), 'Type the topic.') : old.title, notes: has(b, 'notes') ? String(b.notes ?? '').trim().slice(0, 8000) : old?.notes || '', starts: day(b.starts ?? old?.starts) };
+  o.ends = day(b.ends ?? old?.ends ?? addDays(o.starts, 13)); if (o.ends < o.starts) throw new Bad('The last day has to come after the first.');
+  const other = get('SELECT * FROM topics WHERE id<>? AND starts<=? AND ends>=? ORDER BY starts', old?.id || '', o.ends, o.starts); if (other) throw new Bad(`Those days overlap with “${other.title}”. Change the days on one of them.`, 409); return o;
+}
+on('POST', '/topics', ({ b }) => { const id = uid(); insert('topics', { id, ...topicFields(b) }); return { id }; });
+on('PATCH', '/topics/:id', ({ b, id }) => { update('topics', id, topicFields(b, row('topics', id))); });
+on('DELETE', '/topics/:id', ({ id }) => { row('topics', id); run('DELETE FROM topics WHERE id=?', id); });
 on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'house_data')) setSetting('house_photo', b.house_data ? await imageFrom({ image_data: b.house_data }) : '');
   if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }

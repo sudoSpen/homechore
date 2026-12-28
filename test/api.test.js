@@ -253,3 +253,9 @@ test('a chore done together: one check-off counts for both', async () => {
   const once = await mk({ repeat_type: 'none' }), o1 = await go(once, x); assert.equal(await get(once), undefined); await api('DELETE', '/completions/' + o1.id, { together: true }); assert.ok(await get(once), 'a one-time chore comes back');
   await api('POST', '/chores', { title: 'x', mode: 'each', rotation: [x] }, 400); const z = (await api('POST', '/members', { name: 'Gus', join: false })).id, two = await mk({ rotation: [x, z] }); await api('DELETE', '/members/' + z, {}); assert.equal((await get(two)).mode, 'anyone');
 });
+test('research topics run two weeks and never overlap', async () => {
+  const t = (await st()).today, list = async () => (await st()).topics, { id } = await api('POST', '/topics', { title: 'Solar panels', starts: t, notes: 'cost?\nhttps://example.com' });
+  assert.deepEqual((await list()).map(x => [x.title, x.starts, x.ends, x.notes]), [['Solar panels', t, addDays(t, 13), 'cost?\nhttps://example.com']]);
+  await api('POST', '/topics', { title: 'Too soon', starts: addDays(t, 13) }, 409); await api('POST', '/topics', { title: ' ', starts: addDays(t, 14) }, 400); await api('POST', '/topics', { title: 'x', starts: 'soon' }, 400); await api('POST', '/topics', { title: 'x', starts: addDays(t, 20), ends: addDays(t, 19) }, 400);
+  const b = await api('POST', '/topics', { title: 'Compost', starts: addDays(t, 14) }); await api('PATCH', '/topics/' + id, { ends: addDays(t, 14) }, 409); await api('PATCH', '/topics/' + id, { notes: 'found out' }); assert.equal((await list()).find(x => x.id === id).title, 'Solar panels'); await api('DELETE', '/topics/' + b.id, {}); assert.equal((await list()).length, 1);
+});

@@ -18,6 +18,8 @@ CREATE INDEX IF NOT EXISTS plan_day ON plan(date);
 CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, member_id TEXT NOT NULL, sub TEXT NOT NULL, created_at INTEGER NOT NULL);`);
 // Upgrades for databases made by earlier versions. Each runs once.
 const addColumn = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+// What the household is reading up on, usually two weeks at a time. The dates of two topics never overlap.
+db.exec("CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', starts TEXT NOT NULL, ends TEXT NOT NULL)");
 addColumn('members', 'photo', "TEXT NOT NULL DEFAULT ''");
 addColumn('chores', 'emoji', "TEXT NOT NULL DEFAULT ''");
 // For chores done together: one check-off logs an entry for each person, and entries from the same time share a round.
