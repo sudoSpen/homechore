@@ -100,7 +100,7 @@ async function forget() {
   try { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (new URL(r.url).pathname.startsWith('/images/')) await c.delete(r); } await (await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())?.unsubscribe(); } catch { /* nothing saved */ }
 }
 const loginFields = fresh => `<label class="f">Username<input name="username" required minlength="3" maxlength="60" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>${passField('password', 'Password', fresh)}`;
-const passField = (name, label, fresh) => `<label class="f">${label}<input name="${name}" type="password" required ${fresh ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'} maxlength="200">${fresh ? '<small>At least 8 characters. A few words together works well.</small>' : ''}</label>`;
+const passField = (name, label, fresh) => `<div class="f"><label for="pw-${name}">${label}</label><span class="pw"><input id="pw-${name}" name="${name}" type="password" required ${fresh ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'} maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" data-act="show-password" aria-controls="pw-${name}" aria-label="Show ${label.toLowerCase()}">Show</button></span>${fresh ? '<small>At least 8 characters. A few words together works well.</small>' : ''}</div>`;
 const gateEnd = label => `<p class="err" role="alert"></p><button class="btn main wide">${label}</button></form>`;
 const nameField = '<label class="f">Your first name<input name="name" required maxlength="30" autocomplete="given-name"></label>', houseField = '<label class="f">Name your household<input name="household" required maxlength="40" placeholder="Like The Oak Street House" autocomplete="off"></label>';
 const GATES = {
@@ -682,6 +682,7 @@ const A = {
     if (outbox.length) return toast('Some shopping changes haven’t been sent yet. Connect to the server first.');
     await pushOff(); try { await api('POST', '/account/logout', {}); } catch (x) { return toast(x.message); } es?.close(); closeSheet(); await forget(); gate = { is: 'login' }; known = true; render();
   },
+  'show-password': el => { const i = el.previousElementSibling, show = i.type === 'password', at = [i.selectionStart, i.selectionEnd]; i.type = show ? 'text' : 'password'; el.textContent = show ? 'Hide' : 'Show'; el.setAttribute('aria-label', el.getAttribute('aria-label').replace(/^\w+/, el.textContent)); if (document.activeElement === i) i.setSelectionRange(...at); },
   'new-password': () => openSheet('Change password', `<form id="pw-form"><input type="hidden" name="username" value="${esc(acct.username)}" autocomplete="username">${passField('current', 'Current password')}${passField('password', 'New password', 1)}<p class="soft">Your other devices will need to sign in again.</p>${gateEnd('Save password')}`),
   'name-house': () => openSheet('Rename your household', `<form id="house-form"><label class="f">Name<input name="name" required maxlength="40" value="${esc(acct.household.name)}" autocomplete="off"></label>${gateEnd('Save name')}`),
   resets: () => openSheet('Reset a password', `<p class="soft" style="margin-bottom:14px">Pick who’s locked out. You’ll get a link to send them that works once, for one day.</p>${ui.logins.households.map(h => block(esc(h.name), `<div class="list">${h.users.map(u => `<button class="li" data-act="invite" data-kind="reset" data-id="${esc(u.id)}" data-name="${esc(u.username)}"><span class="grow t">${esc(u.username)}</span>${I2('right')}</button>`).join('')}</div>`)).join('')}`),
@@ -762,6 +763,7 @@ const A = {
   async 'push-test'() { try { const r = await api('POST', '/push/test', {}); toast(r.sent ? 'Test sent' : 'The test didn’t go through. Turn notifications off and on again.'); } catch (e) { toast(e.message); } }
 };
 async function pushOff() { try { const s = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription(); if (s) { await api('POST', '/push/unsubscribe', { endpoint: s.endpoint }); await s.unsubscribe(); } } catch { /* nothing to turn off */ } }
+document.addEventListener('mousedown', e => { if (e.target.closest('.pw button')) e.preventDefault(); }); // showing a password keeps the phone's keyboard up
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && !el.disabled) A[el.dataset.act]?.(el, e); });
 
 /* ---------- forms ---------- */

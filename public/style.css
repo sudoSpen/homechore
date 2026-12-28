@@ -78,6 +78,7 @@ select{background-image:linear-gradient(45deg,transparent 50%,var(--soft) 50%),l
 ::placeholder{color:var(--soft);opacity:.85}
 .add{display:flex;gap:8px;margin-bottom:14px}.add .btn{flex:none;width:52px;padding:0}
 form{display:grid;gap:16px}label.f,.f{display:grid;gap:6px;font-weight:600;font-size:15px}.f small{font-weight:400;color:var(--soft);font-size:14px}
+.pw{position:relative;display:block}.pw input:not([type=checkbox]):not([type=radio]){padding-right:76px}.pw button{position:absolute;inset:0 0 0 auto;min-width:68px;border-radius:11px;font-weight:600;font-size:15px;color:var(--soft)}
 .f input,.f select,.f textarea{font-weight:400}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
 .two>*,.three>*{min-width:0}
 .picks{display:flex;flex-wrap:wrap;gap:8px}.picks label{position:relative}.picks input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0}
