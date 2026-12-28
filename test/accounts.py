@@ -19,6 +19,12 @@ try:
         g = page(); g.goto(U); g.wait_for_selector('#code-form'); shot(g, '01-code'); g.fill('[name=code]', 'WRONG-CODES'); g.click('#code-form .main'); g.wait_for_selector('.err:has-text("setup code")')
         g.fill('[name=code]', open(data + '/setup-code.txt').read().strip()); g.click('#code-form .main'); g.wait_for_selector('#first-form'); shot(g, '02-first'); g.fill('[name=household]', 'Oak Street House'); g.fill('[name=username]', 'sam'); g.fill('[name=password]', PW)
         g.click('#first-form .main'); g.wait_for_selector('.err:has-text("which one is you")'); g.locator('.picks label', has_text='Sam').click(); g.click('#first-form .main'); g.wait_for_selector('.home'); shot(g, '03-in'); assert not g.locator('#gate').count()
+        # a saved copy from an older version, missing any one thing, never stops the app from opening
+        for k in g.evaluate("Object.keys(JSON.parse(localStorage['hc.state']))"):
+            for tab in ('today', 'chores', 'meals', 'recipes', 'shopping'):
+                if tab != 'today' and k not in ('stores', 'topics', 'items', 'recipes', 'plan', 'chores', 'settings'): continue
+                n = len(errs); g.evaluate("([k, t]) => { const s = JSON.parse(localStorage['hc.state']); delete s[k]; localStorage['hc.state'] = JSON.stringify(s); location.hash = t; }", [k, tab]); g.evaluate("k => { const s = JSON.parse(localStorage['hc.state']); delete s[k]; localStorage['hc.state'] = JSON.stringify(s); }", k); g.reload(); g.wait_for_function("t => document.body.dataset.tab === t && document.querySelector('#view').children.length && JSON.parse(localStorage['hc.state'] || '{}').members", arg=tab, timeout=5000); g.wait_for_timeout(120); assert len(errs) == n, (k, tab, errs[n:])
+        g.evaluate("location.hash = 'today'")
         for t in ('chores', 'meals', 'recipes', 'shopping'): g.click(f'#tabs a[href="#{t}"]'); g.wait_for_timeout(150)
         g.wait_for_selector('text=Secret Sauce'); assert g.locator('.chip').all_inner_texts()[1:4] == ['Smith’s', 'Costco', 'Amazon'], g.locator('.chip').all_inner_texts(); shot(g, '04-stores')
         settings(g); shot(g, '05-settings'); g.locator('#sheet [data-act=invite][data-kind=join]').scroll_into_view_if_needed(); shot(g, '06-people'); g.click('#sheet [data-act=invite][data-kind=join]'); g.wait_for_selector('#invite-link'); shot(g, '07-invite'); to_riley = link(g)

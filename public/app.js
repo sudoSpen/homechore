@@ -843,7 +843,10 @@ setInterval(() => { if (document.visibilityState === 'visible' && (!online || ou
 navigator.serviceWorker?.register('/sw.js').catch(() => {});
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.go) location.hash = e.data.go; });
 if (S && !S.members) S = null;
-route(); listen(); refresh();
+if (S) S.topics ||= [];
+// The copy saved on this device may be from an older version. If it can't be shown, start without it: the server has everything.
+try { route(); } catch (e) { console.warn('Starting without the saved copy:', e); S = null; store.set('state', null); try { route(); } catch { /* the refresh below draws the page */ } }
+listen(); refresh();
 // Coming back to the app starts on your own chores again.
 document.addEventListener('visibilitychange', () => { if (document.hidden && Object.keys(ui.whose).length) { ui.whose = {}; if (['today', 'chores'].includes(ui.tab)) render(); } });
 drawTimers();
