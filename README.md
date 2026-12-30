@@ -39,7 +39,7 @@ To restore:
 - `src/main.js`: the front door: signing in, invites, and passing requests to the right household
 - `src/accounts.js`: logins, sessions, invites and the list of households
 - `src/server.js`: one household's routes, reminders and nightly backup
-- `src/chores.js`: when a chore comes back and whose turn it is
+- `public/due.js`: when a chore comes back and whose turn it is, shared by the server and by phones that are offline
 - `src/food.js`: reading ingredients, adding amounts, store sections
 - `src/suggest.js`: meal suggestions
 - `src/value.js`: what a recipe costs and how healthy it is, with the starting price table

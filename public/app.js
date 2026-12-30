@@ -1,4 +1,5 @@
 /* HomeChore: no build step. State comes from /api/state; every change re-fetches it, and the server pings other phones. */
+import { nextDue, nextTurn } from '/due.js';
 const $ = (q, el = document) => el.querySelector(q), $$ = (q, el = document) => [...el.querySelectorAll(q)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('hc.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('hc.' + k, JSON.stringify(v)); } catch { /* full or private mode */ } } };
@@ -9,7 +10,7 @@ const I = Object.fromEntries(Object.entries({
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.200"/><circle cx="9" cy="17" r="2.200"/>', heart: '<path d="M12 20s-7.500-4.700-7.500-10.200A4.300 4.300 0 0 1 12 7.200a4.300 4.300 0 0 1 7.500 2.600C19.500 15.300 12 20 12 20z"/>', edit: '<path d="m4 20 1-4.500L16 4.500l3.500 3.500-11 11z"/>', more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>'
 }).map(([k, v]) => [k, `<svg viewBox="0 0 24 24" aria-hidden="true">${v}</svg>`]));
 
-let S = store.get('state', null), me = store.get('me', null), outbox = store.get('outbox', []), online = true;
+let S = store.get('state', null), me = store.get('me', null), outbox = store.get('outbox', []), waiting = store.get('waiting', {}), online = true; // waiting: chores as they were before check-offs that haven't been sent
 let acct = store.get('acct', null), gate = null, known = false, pass = null; // acct: who's signed in. gate: which sign-in screen is up. pass: an invite link's code
 const ui = { tab: 'today', whose: {}, chores: 'todo', week: 0, span: store.get('span', 7), store: store.get('store', null), rq: '', rf: 'all', hist: null, scores: null, sheet: null };
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
@@ -49,7 +50,7 @@ function refresh() {
   if (refreshing) { again = true; return refreshing; }
   return refreshing = (async () => {
     try {
-      do { again = false; if (!known) await checkAccount(); if (gate) break; await flush(); const s = await api('GET', '/state', null, 8000); S = s; replay(); setOnline(true); if (S.members.length) store.set('state', S); } while (again);
+      do { again = false; if (!known) await checkAccount(); if (gate) break; await flush(); const s = await api('GET', '/state', null, 8000); S = s; waiting = {}; replay(); store.set('waiting', waiting); setOnline(true); if (S.members.length) store.set('state', S); } while (again);
       if (!gate && ui.tab === 'chores') await loadChoreTab();
     } catch (e) { if (e instanceof Offline) setOnline(false); else if (e.status !== 401) toast(e.message); }
     finally { refreshing = null; }
@@ -57,24 +58,48 @@ function refresh() {
   })();
 }
 function setOnline(v) {
-  online = v; const o = $('#offline'); o.hidden = v;
-  o.textContent = v ? '' : outbox.length ? `Offline. ${n(outbox.length, 'shopping change')} will sync when you reconnect.` : 'Offline. Showing your last saved copy.';
+  online = v; if (!v) newDay(); const o = $('#offline'); o.hidden = v; const c = outbox.filter(x => x[1].startsWith('/chores/')).length, s = outbox.filter(x => x[1].startsWith('/items')).length;
+  o.textContent = v ? '' : c + s ? `Offline. ${[c && n(c, 'finished chore'), s && n(s, 'shopping change')].filter(Boolean).join(' and ')} will sync when you reconnect.` : 'Offline. Showing your last saved copy.';
 }
-// Shopping keeps working without signal: changes wait here, then go out in order.
+// The server says what day it is. Without it, go by this device's clock in the household's time zone, so yesterday's chores come up again today.
+function newDay() {
+  const t = new Intl.DateTimeFormat('en-CA', { timeZone: S?.tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  if (S?.today && t > S.today) { S.today = t; S.done_today = []; store.set('state', S); }
+}
+// Shopping and checking off chores keep working without signal: changes wait here, then go out in order.
+let sending = null;
 async function flush() {
   while (outbox.length) {
-    const [m, p, b] = outbox[0];
-    try { await api(m, p, b, 8000); } catch (e) { if (e.status === 401) throw e; if (e instanceof Offline || e.status >= 500) throw e instanceof Offline ? e : new Offline(e.message); }
+    const [m, p, b] = sending = outbox[0];
+    try { await api(m, p, b, 8000); } catch (e) { if (e.status === 401) throw e; if (e instanceof Offline || e.status >= 500) throw e instanceof Offline ? e : new Offline(e.message); } finally { sending = null; }
     outbox.shift(); store.set('outbox', outbox);
   }
 }
 function replay() { for (const [m, p, b] of outbox) applyLocal(m, p, b); }
 function applyLocal(m, p, b) {
+  if (p.startsWith('/chores/')) return finishLocal(p.split('/')[2], b);
+  if (p.startsWith('/completions/')) return unfinishLocal(p.split('/')[2]);
   const id = p.split('/')[2], i = S.items.find(x => x.id === id);
   if (m === 'POST' && !S.items.some(x => x.id === b.id)) S.items.push({ id: b.id, name: b.text, amounts: [], amount_text: b.amount || (/^\d|as needed/i.test(b.text) ? '' : '1'), section: 'Other', store_id: b.store_id, sources: [], added_by: me, checked_at: null });
   if (m === 'PATCH' && i) { i.checked_at = b.checked ? Date.now() : null; i.checked_by = me; }
 }
 function shop(m, p, b) { outbox.push([m, p, b]); store.set('outbox', outbox); applyLocal(m, p, b); store.set('state', S); render(); refresh(); }
+// The same thing the server will do with a check-off, so the lists are right until it can. "was" is the chore as it stood, for Undo.
+function finishLocal(id, b) {
+  const c = S.chores.find(x => x.id === id); if (!c || S.done_today.some(d => d.id === b.id)) return;
+  const on = b.done_on || S.today, now = { ...c, last_done: c.last_done > on ? c.last_done : on, ...(c.last_done > on ? {} : { next_due: nextDue(c, on, c.next_due), turn: nextTurn(c, b.member_id, c.turn) }) };
+  S.chores = S.chores.flatMap(x => x !== c ? [x] : c.repeat_type === 'none' ? [] : [now]);
+  if (on === S.today) S.done_today.push(...(c.mode === 'each' ? [b.member_id, ...c.rotation.filter(m => m !== b.member_id)].filter(m => c.rotation.includes(m)) : [b.member_id]).map((m, i) => ({ id: i ? uid() : b.id, of: b.id, chore_id: id, title: c.title, member_id: m, points: c.points })));
+  waiting[b.id] = c; store.set('waiting', waiting);
+}
+function unfinishLocal(id) {
+  const c = waiting[id]; if (!c) return;
+  S.chores = S.chores.some(x => x.id === c.id) ? S.chores.map(x => x.id === c.id ? c : x) : [...S.chores, c]; S.done_today = S.done_today.filter(d => d.of !== id);
+  delete waiting[id]; store.set('waiting', waiting);
+}
+function later(m, p, b) { outbox.push([m, p, b]); store.set('outbox', outbox); if (S) { applyLocal(m, p, b); store.set('state', S); } setOnline(online); }
+// Takes back a check-off that was saved for later. It may have reached the server after all, so the server is told too.
+function takeBack(id) { const i = outbox.findIndex(x => x[2]?.id === id); if (i >= 0 && outbox[i] !== sending) outbox.splice(i, 1); later('DELETE', '/completions/' + id, { together: true }); render(); }
 async function act(method, path, body, done) {
   try { const r = await api(method, path, body); await refresh(); if (done) toast(done); return r; }
   catch (e) { if (e instanceof Offline) setOnline(false); toast(e.message); return null; }
@@ -96,7 +121,7 @@ async function enter(a) {
 // Clears this device's copy of the household. The light or dark choice stays.
 async function forget() {
   try { for (const k of Object.keys(localStorage)) if (k.startsWith('hc.') && k !== 'hc.theme') localStorage.removeItem(k); } catch { /* storage unavailable */ }
-  S = null; acct = null; me = null; outbox = []; timers = []; drawTimers(); Object.assign(ui, { whose: {}, hist: null, scores: null, store: null, rf: 'all', rq: '', week: 0 });
+  S = null; acct = null; me = null; outbox = []; waiting = {}; timers = []; drawTimers(); Object.assign(ui, { whose: {}, hist: null, scores: null, store: null, rf: 'all', rq: '', week: 0 });
   try { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (new URL(r.url).pathname.startsWith('/images/')) await c.delete(r); } await (await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())?.unsubscribe(); } catch { /* nothing saved */ }
 }
 const loginFields = fresh => `<label class="f">Username<input name="username" required minlength="3" maxlength="60" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>${passField('password', 'Password', fresh)}`;
@@ -185,7 +210,7 @@ const isFor = (c, id) => c.mode === 'each' ? c.rotation.includes(id) : !c.turn |
 const WHO = () => [...(active().length > 1 ? [['each', bothText(), together(active().map(m => m.id))]] : []), ['anyone', eitherText(), active().length > 1 ? sharedFace(active().map(m => m.id)) : ''], ...(active().length > 1 ? [['rotate', 'Take turns']] : []), ['fixed', 'Always the same person']];
 const WHOHELP = { each: 'You do it together. When one person checks it off, it’s done for everyone and you all get the points.', anyone: 'It’s on everyone’s list. Whoever does it checks it off and gets the points.', rotate: 'One person at a time. The turn passes on when it’s done.', fixed: 'It’s only ever on one person’s list.' };
 const turnText = c => c.mode === 'fixed' ? (c.turn === me ? 'Yours' : `${esc(who(c.turn)?.name || '')}’s`) : c.mode === 'rotate' ? (c.turn === me ? 'Your turn' : `${esc(who(c.turn)?.name || '')}’s turn`) : c.mode === 'each' ? esc(bothText(c)) : eitherText();
-const doneRow = c => { const d = doneEntry(c); return `<div class="li card finished h${hue(c.id)}"><span class="blob" aria-hidden="true">${esc(jobIcon(c))}</span><button class="check on" data-act="undone" data-id="${c.id}" aria-label="${esc(c.title)} is done. Put it back"><i>${I.check}</i></button><button class="grow" data-act="chore" data-id="${c.id}"><span class="t">${esc(c.title)}</span><span class="soft">${c.mode === 'each' ? 'Done together' : `Done by ${nameOf(d.member_id).replace('You', 'you')}`}${c.next_due ? `, due again ${near(c.next_due).replace('Tomorrow', 'tomorrow')}` : ''}</span></button>${c.mode === 'each' ? together(c.rotation) : face(d.member_id)}</div>`; };
+const doneRow = c => { const d = doneEntry(c); return `<div class="li card finished h${hue(c.id)}"><span class="blob" aria-hidden="true">${esc(jobIcon(c))}</span><button class="check on" data-act="undone" data-id="${c.id}" aria-label="${esc(c.title)} is done. Put it back"><i>${I.check}</i></button><button class="grow" data-act="chore" data-id="${c.id}"><span class="t">${esc(c.title)}</span><span class="soft">${c.mode === 'each' ? 'Done together' : `Done by ${nameOf(d.member_id).replace('You', 'you')}`}${c.next_due ? `, due again ${near(c.next_due).replace('Tomorrow', 'tomorrow')}` : ''}${waiting[d.of] ? '. Not sent yet' : ''}</span></button>${c.mode === 'each' ? together(c.rotation) : face(d.member_id)}</div>`; };
 const choreRow = c => { const late = c.next_due && c.next_due < S.today; return `<div class="li card ${c.next_due > S.today ? 'later' : ''} h${hue(c.id)}"><span class="blob" aria-hidden="true">${esc(jobIcon(c))}</span><button class="check" data-act="done" data-id="${c.id}" aria-label="Mark ${esc(c.title)} done"><i>${I.check}</i></button><button class="grow" data-act="chore" data-id="${c.id}"><span class="t">${esc(c.title)}</span><span class="soft">${turnText(c)}, ${c.repeat_type === 'asneeded' ? (c.last_done ? `last done ${agoText(c.last_done)}` : 'as needed') : late ? `<span class="late">due ${agoText(c.next_due)}</span>` : c.next_due > S.today ? 'due ' + near(c.next_due).replace('Tomorrow', 'tomorrow') : repeatText(c).toLowerCase().replace(/\b(sun|mon|tue|wed|thu|fri|sat)\b/g, x => x[0].toUpperCase() + x.slice(1))}</span></button>${c.points ? `<span class="pts" aria-label="${n(c.points, 'point')}">+${c.points}</span>` : ''}${c.turn ? face(c.turn) : active().length > 1 ? (c.mode === 'each' ? together(c.rotation) : sharedFace(active().map(m => m.id))) : ''}</div>`; };
 /* ---------- research topic: one at a time, usually for two weeks ---------- */
 const topicNow = () => S.topics.find(t => t.starts <= S.today && t.ends >= S.today), topicNext = () => S.topics.filter(t => t.starts > S.today).at(-1), topicsPast = () => S.topics.filter(t => t.ends < S.today);
@@ -658,21 +683,22 @@ function finale() {
 // No day given means today, and the server knows which day that is. This phone may still be showing yesterday's copy.
 async function finishChore(c, by = me, on) {
   const e = $(`#view .check[data-id="${c.id}"]`) || document.createElement('button'), row = e.closest('.li') || e, before = dueChores().length; ui.hold = (ui.hold || 0) + 1; e.disabled = true; e.classList.add('on');
-  let r = null, err = null;
+  let r = null, err = null, saved = false; const path = `/chores/${c.id}/complete`, b = { id: uid(), member_id: by, done_on: on, at: Date.now(), due: c.next_due };
   try {
-    r = await api('POST', `/chores/${c.id}/complete`, { member_id: by, done_on: on });
-    const at = e.getBoundingClientRect(), b = e.isConnected && at.top > 0 && at.bottom < innerHeight ? at : new DOMRect(innerWidth / 2, innerHeight * .5, 0, 0); confetti(b.left + b.width / 2, b.top + b.height / 2, { emoji: [jobIcon(c), '✨'] }); flyPoints(b, c.points); row.classList.add('yay');
+    // No connection: keep it on this device and carry on as if it had been sent.
+    try { if (!online) throw new Offline(); r = await api('POST', path, b, 6000); } catch (x) { if (!(x instanceof Offline)) throw x; saved = true; setOnline(false); later('POST', path, { ...b, offline: true }); }
+    const at = e.getBoundingClientRect(), box = e.isConnected && at.top > 0 && at.bottom < innerHeight ? at : new DOMRect(innerWidth / 2, innerHeight * .5, 0, 0); confetti(box.left + box.width / 2, box.top + box.height / 2, { emoji: [jobIcon(c), '✨'] }); flyPoints(box, c.points); row.classList.add('yay');
     if (!calm.matches && c.repeat_type === 'asneeded') await wait(700); // it stays on the list
     else if (!calm.matches) { await wait(620); row.style.height = row.offsetHeight + 'px'; row.offsetHeight; row.classList.add('bye'); await wait(300); }
   } catch (x) { err = x; }
   // Finished right away, even if fetching the new list fails.
   if (r) { S.chores = S.chores.flatMap(x => x.id !== c.id ? [x] : r.chore ? [r.chore] : []); S.done_today = [...S.done_today.filter(d => d.chore_id !== c.id), ...r.done]; store.set('state', S); }
-  ui.hold--; await refresh(); if (!ui.hold) render();
+  ui.hold--; if (saved) refresh(); else await refresh(); if (!ui.hold) render();
   if (err) { if (err instanceof Offline) setOnline(false); return toast(err.message); }
   const back = !on || on === S.today ? '' : on === plus(S.today, -1) ? ' yesterday' : ` on ${near(on)}`, late = !back && c.next_due && c.next_due < S.today;
-  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done${c.mode === 'each' ? (c.rotation.length === 2 ? ' for both of you' : ` for all ${c.rotation.length} of you`) : by === me ? '' : ` by ${who(by).name}`}${back}`, 'Undo', () => act('DELETE', '/completions/' + r.id, { together: true }, 'Put back'), by,
+  toast(`${CHEERS[Math.floor(Math.random() * CHEERS.length)]} ${c.title} done${c.mode === 'each' ? (c.rotation.length === 2 ? ' for both of you' : ` for all ${c.rotation.length} of you`) : by === me ? '' : ` by ${who(by).name}`}${back}${saved ? '. It’ll sync when you reconnect' : ''}`, 'Undo', () => { if (!saved) return act('DELETE', '/completions/' + r.id, { together: true }, 'Put back'); takeBack(b.id); toast('Put back'); refresh(); }, by,
     // Checked off the morning after? One tap fixes the day.
-    late && ['It was yesterday', () => act('PATCH', '/completions/' + r.id, { done_on: plus(S.today, -1) }, `${c.title} counted for yesterday`)]);
+    late && ['It was yesterday', () => { const y = plus(S.today, -1), said = `${c.title} counted for yesterday`; if (!saved) return act('PATCH', '/completions/' + r.id, { done_on: y }, said); takeBack(b.id); later('POST', path, { ...b, id: uid(), done_on: y, offline: true }); render(); toast(said); refresh(); }]);
   if (before && c.next_due && c.next_due <= S.today && !dueChores().length) finale();
 }
 
@@ -686,7 +712,7 @@ const A = {
   'new-me': () => renameSheet('members'),
   async 'sign-out'(e) {
     if (!twice(e, 'Tap again to sign out')) return; try { await flush(); } catch { /* checked next */ }
-    if (outbox.length) return toast('Some shopping changes haven’t been sent yet. Connect to the server first.');
+    if (outbox.length) return toast('Some changes haven’t been sent yet. Connect to the server first.');
     await pushOff(); try { await api('POST', '/account/logout', {}); } catch (x) { return toast(x.message); } es?.close(); closeSheet(); await forget(); gate = { is: 'login' }; known = true; render();
   },
   'show-password': el => { const i = el.previousElementSibling, show = i.type === 'password', at = [i.selectionStart, i.selectionEnd]; i.type = show ? 'text' : 'password'; el.textContent = show ? 'Hide' : 'Show'; el.setAttribute('aria-label', el.getAttribute('aria-label').replace(/^\w+/, el.textContent)); if (document.activeElement === i) i.setSelectionRange(...at); },
@@ -703,7 +729,7 @@ const A = {
   iam: e => { ui.whose = {}; me = e.dataset.id; store.set('me', me); route(); }, switch: () => { me = null; store.set('me', null); pushOff().finally(() => { closeSheet(); render(); }); },
   // Your chore or anyone's: one tap. Someone else's turn: ask who really did it.
   done(e) { const c = S.chores.find(x => x.id === e.dataset.id); if (!c) return; isFor(c, me) ? finishChore(c) : doneSheet(c); },
-  undone(e) { const c = S.chores.find(x => x.id === e.dataset.id), d = c && doneEntry(c); if (d) { e.disabled = true; act('DELETE', '/completions/' + d.id, { together: true }, `${c.title} is back on the list`).then(r => { if (!r) e.disabled = false; }); } },
+  undone(e) { const c = S.chores.find(x => x.id === e.dataset.id), d = c && doneEntry(c); if (d && waiting[d.of]) { takeBack(d.of); toast(`${c.title} is back on the list`); return void refresh(); } if (d) { e.disabled = true; act('DELETE', '/completions/' + d.id, { together: true }, `${c.title} is back on the list`).then(r => { if (!r) e.disabled = false; }); } },
   'done-by'(e) { const c = S.chores.find(x => x.id === e.dataset.id), by = e.dataset.who, pick = $('#when input:checked')?.value, on = pick === 'other' ? $('#when-date').value : pick === 'today' ? undefined : pick; if (on === '' || on > S.today) return toast('Pick a day that isn’t in the future.'); closeSheet(); if (c) finishChore(c, by, on); },
   'edit-chore': e => choreSheet(S.chores.find(c => c.id === e.dataset.id)),
   bump(e) { const i = $('input', e.parentElement); i.value = Math.min(+i.max || 100, Math.max(0, (Number(i.value) || 0) + +e.dataset.id)); i.dispatchEvent(new Event('change', { bubbles: true })); i.classList.remove('hop'); i.offsetWidth; i.classList.add('hop'); },
