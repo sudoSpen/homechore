@@ -288,3 +288,25 @@ test('research topics run two weeks and never overlap', async () => {
   await api('POST', '/topics', { title: 'Too soon', starts: addDays(t, 13) }, 409); await api('POST', '/topics', { title: ' ', starts: addDays(t, 14) }, 400); await api('POST', '/topics', { title: 'x', starts: 'soon' }, 400); await api('POST', '/topics', { title: 'x', starts: addDays(t, 20), ends: addDays(t, 19) }, 400);
   const b = await api('POST', '/topics', { title: 'Compost', starts: addDays(t, 14) }); await api('PATCH', '/topics/' + id, { ends: addDays(t, 14) }, 409); await api('PATCH', '/topics/' + id, { notes: 'found out' }); assert.equal((await list()).find(x => x.id === id).title, 'Solar panels'); await api('DELETE', '/topics/' + b.id, {}); assert.equal((await list()).length, 1);
 });
+test('check-offs made offline arrive later: right day, never twice', async () => {
+  const [x, y] = (await st()).members.filter(m => m.active).map(m => m.id), back = n => addDays(t, -n), noon = d => Date.parse(d + 'T12:00:00-07:00');
+  const mk = async more => (await api('POST', '/chores', { title: 'Offline', points: 2, repeat_type: 'days', repeat_every: 1, mode: 'anyone', next_due: back(2), ...more })).id, get = async id => (await st()).chores.find(c => c.id === id);
+  const entries = async id => (await api('GET', '/completions')).rows.filter(k => k.chore_id === id && !k.removed_at).map(k => [k.member_id, k.done_on]).sort((a, b) => a[1] < b[1] ? -1 : 1);
+  let k = 0; const late = (id, who, on, due, more) => api('POST', `/chores/${id}/complete`, { id: `offline-${++k}`, member_id: who, at: noon(on), due, offline: true, ...more });
+  // two days without a connection, sent in order, the first one twice because its answer got lost
+  const a = await mk(); await late(a, x, back(2), back(2)); await late(a, x, back(2), back(2), { id: 'offline-1' }); await late(a, x, back(1), back(1));
+  assert.deepEqual(await entries(a), [[x, back(2)], [x, back(1)]]); assert.equal((await get(a)).next_due, t);
+  // the other person had already done it that day
+  const b = await mk({ next_due: back(1) }); await api('POST', `/chores/${b}/complete`, { member_id: y, done_on: back(1) }); await late(b, x, back(1), back(1)); assert.deepEqual(await entries(b), [[y, back(1)]]); assert.equal((await get(b)).next_due, t);
+  // a weekly chore done Saturday, then again Sunday by a phone that didn't know, doesn't skip a week
+  const w = await mk({ repeat_every: 7, next_due: back(2) }); await api('POST', `/chores/${w}/complete`, { member_id: y, done_on: back(2) }); await late(w, x, back(1), back(2)); assert.equal((await get(w)).next_due, addDays(t, 5)); assert.equal((await entries(w)).length, 1);
+  // both really did it, on different days
+  const c = await mk({ next_due: back(1) }); await api('POST', `/chores/${c}/complete`, { member_id: y }); await late(c, x, back(1), back(1)); assert.deepEqual(await entries(c), [[x, back(1)], [y, t]]); assert.equal((await get(c)).next_due, addDays(t, 1));
+  // early on purpose, as needed, and a phone whose clock runs ahead
+  const e = await mk({ next_due: addDays(t, 3), repeat_every: 7 }); await late(e, x, back(1), addDays(t, 3)); assert.equal((await entries(e)).length, 1);
+  const n = await mk({ repeat_type: 'asneeded', next_due: null }); await late(n, x, back(1), null); await late(n, x, back(1), null); assert.equal((await entries(n)).length, 2);
+  const f = await mk({ next_due: t }); await late(f, x, addDays(t, 3), t); assert.deepEqual(await entries(f), [[x, t]]);
+  // taken back before it was sent, or after
+  await api('DELETE', '/completions/never-sent-1', { together: true }, 404); await api('DELETE', '/completions/offline-' + k, { together: true }); assert.equal((await get(f)).next_due, t);
+  for (const id of [a, b, w, c, e, n, f]) await api('DELETE', '/chores/' + id);
+});

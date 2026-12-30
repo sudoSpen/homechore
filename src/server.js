@@ -3,7 +3,7 @@
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { randomUUID as uid, createHash } from 'node:crypto'; import { parentPort } from 'node:worker_threads';
 import { Bad, VERSION, SAFE, send, json, readBody, file, appFile } from './http.js';
 import { db, DATA, all, get, run, tx, insert, update, setting, setSetting, backup, ensureAllItems } from './db.js';
-import { isDate, addDays, diffDays, today, clock, weekday, maxDate } from './dates.js';
+import { TZ, isDate, addDays, diffDays, today, clock, weekday, maxDate } from './dates.js';
 import { nextDue, nextTurn } from './chores.js';
 import { parseIngredient, keyOf, addAmounts, fmtAmounts, parseAmounts, sectionFor, SECTIONS } from './food.js';
 import { suggest } from './suggest.js'; import { TAGS, isMeal, fits, cleanTags, guessTags } from './tags.js';
@@ -77,7 +77,7 @@ function state() {
     known: all("SELECT name,key,store_id,times FROM item_memory WHERE name<>'' ORDER BY times DESC, last_at DESC LIMIT 400"),
     pantry: all('SELECT name FROM pantry ORDER BY name COLLATE NOCASE').map(p => p.name),
     chores: all('SELECT * FROM chores WHERE deleted=0 AND archived=0 ORDER BY next_due, title COLLATE NOCASE').map(listed),
-    done_today: doneOn(t),
+    done_today: doneOn(t), tz: TZ,
     recipes: all(`SELECT id,title,image,source_name,total_min,prep_min,cook_min,servings,meal,favorite,tags,stand_in,(ingredients='[]') empty,(ingredients='[]' AND source_url<>'') bare FROM recipes WHERE deleted=0 ORDER BY title COLLATE NOCASE`).map(r => ({ ...r, tags: J(r.tags), ...(worth.has(r.id) ? (({ per, rough, health }) => ({ per, rough, health: health?.label || null }))(worth.get(r.id)) : {}), stand_in: !!r.stand_in, bare: !!r.bare, empty: !!r.empty, ...(r.empty && !r.bare && r.tags.includes('"snack"') ? { store_id: guess(keyOf(r.title), r.title).store_id } : {}), favorite: !!r.favorite, last_had: had.get(r.id)?.at(-1) || null, times: new Set(had.get(r.id)).size, next_planned: planned.get(r.id)?.[0] || null })),
     chore_pack: (l => l.length ? { count: l.length, who: setting('chore_people', null), ...Object.fromEntries(['A', 'B'].map(p => [p.toLowerCase(), [...new Set(l.filter(c => c[7] === p).map(c => c[0].replace(/^\{.\} /, '')))]])) } : null)(packLeft()),
     importing: job.done < job.total ? { done: job.done, total: job.total } : null,
@@ -218,19 +218,26 @@ const listed = c => ({ ...chore(c), last_done: latest(c.id)?.done_on || c.done_b
 const doneOn = d => all('SELECT id,chore_id,title,member_id,points FROM completions WHERE done_on=? AND removed_at IS NULL ORDER BY logged_at, rowid', d);
 const latest = id => get('SELECT * FROM completions WHERE chore_id=? AND removed_at IS NULL ORDER BY done_on DESC, logged_at DESC, rowid DESC LIMIT 1', id);
 const afterDone = (c, memberId, doneOn, dueBefore, turnBefore) => ({ next_due: nextDue(c, doneOn, dueBefore), turn: nextTurn(c, memberId, turnBefore), archived: c.repeat_type === 'none' ? 1 : 0 });
+// A phone that was offline sends its check-offs later, with the time of the tap (at) and the due date it was showing (due).
+// It's the same check-off if someone else had already finished the chore by then, so it isn't counted twice.
+const beaten = (c, b, on) => !!b.offline && isDate(b.due) && c.next_due !== b.due && c.next_due > on && !!get('SELECT 1 FROM completions WHERE chore_id=? AND removed_at IS NULL AND due_before>=? AND done_on<=?', c.id, b.due, on);
+const tapped = at => Number.isFinite(at) && at > 0 && at < Date.now() ? today(new Date(at)) : today();
 function complete(id, b, actor) {
+  const mine = /^[\w-]{8,64}$/.test(b.id || '') ? b.id : uid(), result = () => { const now = row('chores', id); return { id: mine, chore: now.archived ? null : listed(now), done: doneOn(today()).filter(d => d.chore_id === id) }; };
+  if (get('SELECT 1 FROM completions WHERE id=?', mine)) return result(); // sent twice because the first answer got lost
   const c = chore(row('chores', id)); if (c.deleted) throw new Bad('That chore was deleted.', 404);
-  const who = member(b.member_id || actor), on = b.done_on ? day(b.done_on) : today();
+  const who = member(b.member_id || actor), on = b.done_on ? day(b.done_on) : tapped(b.at);
   if (on > today()) throw new Bad("You can't log a chore for a future day.");
   if (c.archived) throw new Bad('That chore is already done.', 409);
-  const last = latest(id), cid = uid(), us = c.mode === 'each' ? [who.id, ...c.rotation.filter(m => m !== who.id)].filter(m => c.rotation.includes(m)) : [who.id];
+  if (beaten(c, b, on)) return result();
+  const last = latest(id), cid = mine, us = c.mode === 'each' ? [who.id, ...c.rotation.filter(m => m !== who.id)].filter(m => c.rotation.includes(m)) : [who.id];
   tx(() => {
     us.forEach((m, n) => insert('completions', { id: n ? uid() : cid, chore_id: id, title: c.title, member_id: m, done_on: on, points: c.points, logged_by: actor || who.id, logged_at: Date.now(), due_before: c.next_due, turn_before: c.turn, round: c.mode === 'each' ? c.round : null }));
     if (!last || on >= last.done_on) update('chores', id, afterDone(c, who.id, on, c.next_due, c.turn));
     if (c.mode === 'each') update('chores', id, { round: c.round + 1 });
   });
   notifyOthers(actor || who.id, 'done', { title: 'Chore done', body: us.length > 1 ? `“${c.title}” is done, counted for ${us.length === 2 ? 'both of you' : 'everyone on it'}` : who.id === (actor || who.id) ? `${who.name} finished “${c.title}”` : `“${c.title}” was logged for ${who.name}`, url: '/#chores', tag: 'done-' + cid });
-  const now = row('chores', id); return { id: cid, chore: now.archived ? null : listed(now), done: doneOn(today()).filter(d => d.chore_id === id) };
+  return result();
 }
 
 /* ---------- recipes ---------- */
