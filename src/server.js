@@ -36,7 +36,7 @@ setInterval(() => { for (const r of streams) r.write(': keep-alive\n\n'); }, 250
 /* ---------- shaping rows for the phone ---------- */
 const chore = c => ({ ...c, repeat_days: J(c.repeat_days), rotation: J(c.rotation), archived: !!c.archived });
 const item = i => ({ ...i, optional: !!i.optional, amounts: J(i.amounts), sources: J(i.sources), amount_text: fmtAmounts(J(i.amounts)), ...pricesFor(i) });
-const settings = () => ({ remind_at: setting('remind_at', '09:00'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 1), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
+const settings = () => ({ remind_at: setting('remind_at', '09:00'), evening_at: setting('evening_at', '19:30'), thaw_at: setting('thaw_at', '06:15'), thaw_lead: setting('thaw_lead', 0), min_gap: setting('min_gap', 7), week_start: setting('week_start', 1), default_store: setting('default_store', null), house_photo: setting('house_photo', ''), auto_list: setting('auto_list', true), w_cost: setting('w_cost', 1), w_health: setting('w_health', 1), all_store: setting('all_store') });
 const activeMembers = () => all('SELECT * FROM members WHERE active=1 ORDER BY position');
 
 /* ---------- what recipes cost and how healthy they are ---------- */
@@ -70,7 +70,7 @@ function state() {
   const t = today(), { had, planned } = mealHistory(t), worth = values();
   return {
     version: VERSION, today: t, sections: SECTIONS, tags: TAGS, push_key: publicKey, settings: settings(),
-    members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
+    members: all('SELECT * FROM members ORDER BY position').map(m => ({ ...m, active: !!m.active, notify: { due: true, evening: true, done: true, list: true, thaw: true, ...J(m.notify) } })),
     stores: all('SELECT * FROM stores ORDER BY position'), topics: all('SELECT * FROM topics ORDER BY starts DESC LIMIT 60'),
     items: all('SELECT * FROM items ORDER BY added_at').map(item),
     prices: all("SELECT key,price,q,u FROM prices WHERE source='you'"), drive: driveCopy(), kroger: (k => k ? { store: k.loc || null, store_id: k.store_id || null, error: k.error || '' } : null)(link()), kroger_ready: !!lent,
@@ -409,7 +409,7 @@ on('POST', '/members', ({ b }) => tx(() => {
   if (b.join !== false) for (const c of all("SELECT * FROM chores WHERE mode IN ('rotate','each') AND deleted=0").map(chore)) if (before.every(m => c.rotation.includes(m)) && !c.rotation.includes(id)) update('chores', c.id, { rotation: S([...c.rotation, id]) });
   return { id };
 }));
-on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'done', 'list', 'thaw'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
+on('PATCH', '/members/:id', async ({ b, id }) => { const m = member(id), o = {}; if (has(b, 'photo_data')) o.photo = b.photo_data ? await imageFrom({ image_data: b.photo_data }) : ''; if (has(b, 'name')) o.name = need(text(b.name, 30), 'Type a name.'); if (b.notify) o.notify = S({ ...J(m.notify), ...Object.fromEntries(['due', 'evening', 'done', 'list', 'thaw'].filter(k => has(b.notify, k)).map(k => [k, !!b.notify[k]])) }); update('members', id, o); });
 on('DELETE', '/members/:id', ({ id }) => tx(() => {
   member(id); if (activeMembers().length < 2) throw new Bad('At least one person has to stay.');
   update('members', id, { active: 0 }); run("UPDATE chores SET mode='anyone', turn=NULL WHERE mode='fixed' AND turn=?", id); run('DELETE FROM push_subs WHERE member_id=?', id);
@@ -430,6 +430,7 @@ on('DELETE', '/topics/:id', ({ id }) => { row('topics', id); run('DELETE FROM to
 on('PATCH', '/settings', async ({ b }) => {
   if (has(b, 'house_data')) setSetting('house_photo', b.house_data ? await imageFrom({ image_data: b.house_data }) : '');
   if (has(b, 'remind_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind_at)) throw new Bad('Pick a valid time.'); setSetting('remind_at', b.remind_at); }
+  if (has(b, 'evening_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.evening_at)) throw new Bad('Pick a valid time.'); setSetting('evening_at', b.evening_at); }
   if (has(b, 'thaw_at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.thaw_at)) throw new Bad('Pick a valid time.'); setSetting('thaw_at', b.thaw_at); }
   if (has(b, 'thaw_lead')) setSetting('thaw_lead', int(b.thaw_lead, 0, 1, 0));
   if (has(b, 'min_gap')) setSetting('min_gap', int(b.min_gap, 1, 60, 7));
@@ -690,17 +691,22 @@ export const server = http.createServer(async (req, res) => {
 });
 
 /* ---------- once a minute: reminders and nightly backup ---------- */
+// One message per person with what's due and not done yet. Nothing goes to someone who's finished.
+// The evening one shares a tag with the morning one, so it replaces it instead of stacking up.
+function choreReminders(t, kind, title) {
+  const due = all('SELECT * FROM chores WHERE deleted=0 AND archived=0 AND next_due<=? ORDER BY next_due', t).map(chore);
+  for (const m of activeMembers()) {
+    const mine = due.filter(x => x.mode === 'each' ? x.rotation.includes(m.id) : !x.turn || x.turn === m.id); if (!mine.length) continue;
+    notify(m.id, kind, { title: title(mine.length), body: mine.slice(0, 4).map(x => x.title).join(', ') + (mine.length > 4 ? ` and ${mine.length - 4} more` : ''), url: '/#chores', tag: 'due' });
+  }
+}
 export function tick(now = new Date()) {
   const t = today(now), c = clock(now), mins = s => +s.slice(0, 2) * 60 + +s.slice(3);
-  const late = mins(c) - mins(setting('remind_at', '09:00'));
-  if (late >= 0 && late < 120 && setting('reminded_on') !== t) {
-    setSetting('reminded_on', t);
-    const due = all('SELECT * FROM chores WHERE deleted=0 AND archived=0 AND next_due<=? ORDER BY next_due', t).map(chore);
-    for (const m of activeMembers()) {
-      const mine = due.filter(x => x.mode === 'each' ? x.rotation.includes(m.id) : !x.turn || x.turn === m.id); if (!mine.length) continue;
-      notify(m.id, 'due', { title: mine.length === 1 ? 'Chore due today' : `${mine.length} chores due today`, body: mine.slice(0, 4).map(x => x.title).join(', ') + (mine.length > 4 ? ` and ${mine.length - 4} more` : ''), url: '/#chores', tag: 'due' });
-    }
-  }
+  // Each goes out once a day. If the server was off at that time, it still goes out up to two hours late.
+  const ready = (at, flag) => { const late = mins(c) - mins(at); if (late < 0 || late >= 120 || setting(flag) === t) return false; setSetting(flag, t); return true; };
+  const some = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  if (ready(setting('remind_at', '09:00'), 'reminded_on')) choreReminders(t, 'due', n => n === 1 ? 'Chore due today' : `${some(n, 'chore')} due today`);
+  if (ready(setting('evening_at', '19:30'), 'evening_on')) choreReminders(t, 'evening', n => `${some(n, 'chore')} left today`);
   thawReminders(t, now.getTime(), mins(c));
   run('UPDATE matches SET price=NULL, sale=NULL WHERE price IS NOT NULL AND checked_at<?', now.getTime() - KEEP); refreshPrices();
   // Bought things leave the list on their own. What was bought is still remembered for next time.

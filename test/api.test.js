@@ -1,7 +1,7 @@
 import test, { after } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')); process.env.PORT = '0'; process.env.HOST = '127.0.0.1'; process.env.TZ = 'America/Denver'; process.env.ALLOW_PRIVATE_IMPORT = '1'; process.env.STARTER_RECIPES = '0'; process.env.COMMON_STORES = '0';
 const fake = krogerFake(); await new Promise(r => fake.srv.listen(0, '127.0.0.1', r)); process.env.KROGER_URL = `http://127.0.0.1:${fake.srv.address().port}`; process.env.KROGER_GAP_MS = '1'; process.env.TIMER_GRACE_MS = '1';
-const { server, tick } = await import('../src/server.js'); const { today, addDays } = await import('../src/dates.js');
+const { server, tick } = await import('../src/server.js'); const { today, addDays, clock } = await import('../src/dates.js');
 await new Promise(r => server.listening ? r() : server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`; let me = '';
 const api = async (m, p, b, want = 200) => { const r = await fetch(base + '/api' + p, { method: m, headers: { 'x-homechore': '1', 'x-member': me, 'content-type': 'application/json' }, body: b && JSON.stringify(b) }); const j = await r.json(); assert.equal(r.status, want, `${m} ${p}: ${JSON.stringify(j)}`); return j; };
@@ -187,6 +187,26 @@ test('pasted meals keep what is planned unless told to replace it', async () => 
   assert.deepEqual(await go([['lunch', 'leftovers'], ['dinner', 'paste test pie'], ['dinner', '']]), { added: 2, kept: 0 }); assert.equal((await st()).plan.find(p => p.date === d && p.meal === 'dinner').recipe_id, r);
   assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']]), { added: 0, kept: 2 }); assert.deepEqual(await at('dinner'), ['Paste Test Pie']);
   assert.deepEqual(await go([['lunch', 'Leftovers'], ['dinner', 'Soup']], true), { added: 1, kept: 1 }); assert.deepEqual(await at('dinner'), ['Soup']);
+});
+test('the evening reminder lists only unfinished chores', async () => {
+  const webpush = (await import('web-push')).default, real = webpush.sendNotification, sent = []; webpush.sendNotification = async (s, p) => { sent.push([s.endpoint.split('/').at(-1), JSON.parse(p)]); };
+  const [A, B] = (await st()).members.filter(m => m.active).map(m => m.id);
+  const keep = me, key = Buffer.alloc(65, 4).toString('base64url'), on = async (who, m, p, b) => { me = who; try { return await api(m, p, b); } finally { me = keep; } };
+  for (const m of [A, B]) await on(m, 'POST', '/push/subscribe', { subscription: { endpoint: 'https://push.example/' + m, keys: { p256dh: key, auth: 'AAAAAAAAAAAAAAAAAAAAAA' } } });
+  const due = (await st()).chores.filter(c => c.next_due); for (const c of due) await api('PATCH', '/chores/' + c.id, { next_due: '2040-01-01' });
+  const add = async (title, turn) => (await api('POST', '/chores', { title, repeat_type: 'days', repeat_every: 1, next_due: t, ...(turn ? { mode: 'fixed', turn } : {}) })).id, ids = [await add('Evening Dishes'), await add('Evening Trash', A)];
+  // The moment it's that time in Denver, whether or not daylight saving is on.
+  const moment = (n, hm) => ['-07:00', '-06:00'].map(z => new Date(`${addDays(t, n)}T${hm}:00${z}`)).find(d => clock(d) === hm);
+  const at = async (n, hm) => { sent.length = 0; tick(moment(n, hm)); await new Promise(r => setTimeout(r, 30)); return Object.fromEntries(sent.filter(x => x[1].tag === 'due').map(x => [x[0], x[1]])); };
+  assert.equal((await st()).settings.evening_at, '19:30'); assert.equal((await st()).members[0].notify.evening, true, 'on until someone turns it off');
+  assert.deepEqual(await at(1, '19:29'), {}); let n = await at(1, '19:30');
+  assert.deepEqual([n[A].title, n[A].body], ['2 chores left today', 'Evening Dishes, Evening Trash']); assert.deepEqual([n[B].title, n[B].body], ['1 chore left today', 'Evening Dishes']); assert.deepEqual(await at(1, '19:31'), {}, 'only once');
+  assert.equal((await at(2, '09:00'))[A].title, '2 chores due today', 'the morning one still comes'); assert.deepEqual(await at(2, '21:30'), {}, 'too late in the evening');
+  await api('POST', `/chores/${ids[1]}/skip`, {}); await api('PATCH', '/chores/' + ids[1], { next_due: '2040-01-01' }); await on(B, 'PATCH', '/members/' + B, { notify: { evening: false } }); n = await at(3, '19:30'); assert.deepEqual(Object.keys(n), [A], 'switched off for one person'); assert.equal(n[A].body, 'Evening Dishes');
+  await api('PATCH', '/chores/' + ids[0], { next_due: '2040-01-01' }); assert.deepEqual(await at(4, '19:30'), {}, 'nothing when everything is done');
+  await api('PATCH', '/chores/' + ids[0], { next_due: t }); await api('PATCH', '/settings', { evening_at: '20:15' }); assert.deepEqual(await at(5, '19:30'), {}); assert.ok((await at(5, '20:15'))[A]); await api('PATCH', '/settings', { evening_at: '25:00' }, 400);
+  await api('PATCH', '/settings', { evening_at: '19:30' }); await on(B, 'PATCH', '/members/' + B, { notify: { evening: true } }); for (const id of ids) await api('DELETE', '/chores/' + id); for (const c of due) await api('PATCH', '/chores/' + c.id, { next_due: c.next_due });
+  webpush.sendNotification = real; for (const m of [A, B]) await on(m, 'POST', '/push/unsubscribe', { endpoint: 'https://push.example/' + m });
 });
 test('freezer reminders go to everyone once, at the chosen time', async () => {
   const webpush = (await import('web-push')).default, real = webpush.sendNotification, sent = []; webpush.sendNotification = async (s, p) => { sent.push([s.endpoint, JSON.parse(p)]); };
