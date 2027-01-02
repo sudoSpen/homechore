@@ -1,4 +1,4 @@
-const CACHE = 'homechore-47', SHELL = ['/', '/app.js', '/theme.js', '/due.js', '/ing.js', '/cook.js', '/style.css', '/gabarito.woff2', '/icon-192.png', '/manifest.webmanifest'];
+const CACHE = 'homechore-48', SHELL = ['/', '/app.js', '/theme.js', '/due.js', '/ing.js', '/cook.js', '/style.css', '/gabarito.woff2', '/icon-192.png', '/manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {
