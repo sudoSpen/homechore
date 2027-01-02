@@ -40,6 +40,8 @@ if (!db.prepare('PRAGMA table_info(item_memory)').all().some(x => x.name === 'na
 db.exec(`CREATE TABLE IF NOT EXISTS prices(key TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'you', name TEXT NOT NULL, price REAL NOT NULL, q REAL NOT NULL, u TEXT NOT NULL DEFAULT '', promo_price REAL, promo_until TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(key, source))`);
 // The store product each list item was matched to, with its latest price. "picked" means a person chose it.
 db.exec("CREATE TABLE IF NOT EXISTS matches(key TEXT PRIMARY KEY, product_id TEXT, picked INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '', aisle TEXT NOT NULL DEFAULT '', weight INTEGER NOT NULL DEFAULT 0, price REAL, sale REAL, checked_at INTEGER NOT NULL)");
+// 2.5.0 matches more names and picks small jars for spices, so the app's own earlier choices are made again. Yours stay.
+if (!db.prepare("SELECT 1 FROM settings WHERE key='match_rules'").get()) db.exec("DELETE FROM matches WHERE picked=0; INSERT INTO settings VALUES('match_rules','2')");
 addColumn('recipes', 'nutrition', "TEXT NOT NULL DEFAULT ''"); // '' means the website hasn't been asked yet
 addColumn('recipes', 'stand_in', 'INTEGER NOT NULL DEFAULT 0'); // our own version, until the linked one can be read
 addColumn('recipes', 'import_error', "TEXT NOT NULL DEFAULT ''");

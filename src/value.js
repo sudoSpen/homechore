@@ -1,5 +1,5 @@
 // What a recipe costs and how healthy it is. Both are estimates, worked out from its ingredients.
-import { keyOf, parseIngredient } from './food.js'; import { titleCase } from './names.js';
+import { keyOf, parseIngredient, plain } from './food.js'; import { titleCase } from './names.js';
 
 // name | dollars per lb | grams per cup | grams each | kind      (* = U.S. city average, Bureau of Labor Statistics, November 2026)
 // Prices without a star are ballpark store prices. A price saved in the app always wins.
@@ -28,7 +28,7 @@ const SPICY = /\b(powder|seasoning|ground|dried|spice|pepper flakes?|paprika|cum
 const SPICE = { price: 14 / 453.592, cup: 110, each: 1, kind: 'spice' };
 
 export function lookup(name) {
-  const raw = String(name).toLowerCase(), words = keyOf(name).split(' ').map(w => keyOf(w));
+  name = plain(name); const raw = name.toLowerCase(), words = keyOf(name).split(' ').map(w => keyOf(w));
   for (let len = Math.min(5, words.length); len > 0; len--) for (let i = words.length - len; i >= 0; i--) {
     const hit = FOODS.get(words.slice(i, i + len).join(' ')); if (!hit) continue;
     // "Garlic powder" and "black pepper" are spices, not garlic and bell peppers.

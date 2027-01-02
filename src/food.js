@@ -53,6 +53,9 @@ export function parseIngredient(raw) {
   return { q, u, name: name.slice(0, 120), ...(optional ? { optional } : {}) };
 }
 
+// Accents and the usual misspelling of turmeric, so a name finds its store section and product however it was typed.
+export const plain = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\btumeric\b/gi, 'turmeric');
+
 export function keyOf(name) {
   return String(name).toLowerCase().replace(/[^a-z0-9&% ]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').map((w, i, a) => {
     if (i < a.length - 1 || w.length < 4) return w;
@@ -115,7 +118,7 @@ const WORDS = {
 const LOOKUP = new Map();
 for (const [sec, list] of Object.entries(WORDS)) for (const w of list.split(',')) LOOKUP.set(keyOf(w), sec);
 export function sectionFor(name) {
-  const raw = String(name).toLowerCase();
+  name = plain(name); const raw = name.toLowerCase();
   if (/\bfrozen\b/.test(raw)) return 'Frozen';
   const w = keyOf(name).split(' ').map((x, i, a) => i < a.length - 1 ? keyOf(x) : x);
   for (let len = Math.min(5, w.length); len > 0; len--)

@@ -99,22 +99,34 @@ const KEEP = 48 * 3600e3; // older prices aren't shown
 let lent = null; const shareKey = () => { if (!process.env.NEW_HOME) { const k = setting('kroger', null); parentPort?.postMessage({ kroger: k?.id ? { id: k.id, secret: k.secret } : null }); } };
 const link = () => { const k = setting('kroger', null); return !k || k.id ? k : lent ? { ...k, ...lent, lent: true } : null; };
 const saveLink = k => { if (k?.lent) { const { id, secret, lent: _, ...own } = k; k = own; } setSetting('kroger', k); shareKey(); };
-function pricesFor(i) {
-  const m = link()?.loc && get('SELECT * FROM matches WHERE key=?', i.key); if (!m || m.checked_at <= Date.now() - KEEP) return {}; if (!m.price) return { shelf: { none: true } };
-  const now = m.sale || m.price, n = kroger.packs(J(i.amounts), kroger.sizeOf(m.size), m.weight);
+const shelfOf = (key, amounts) => {
+  const m = link()?.loc && get('SELECT * FROM matches WHERE key=?', key); if (!m || m.checked_at <= Date.now() - KEEP) return {}; if (!m.price) return { shelf: { none: true } };
+  const now = m.sale || m.price, piece = /\b(clove|leaf|sprig|stalk|slice|zest)$/.test(key) && !amounts[0]?.u, n = piece ? 1 : kroger.packs(amounts, kroger.sizeOf(m.size), m.weight); // "2 garlic cloves" is part of one head
   return { shelf: { price: now, was: m.sale ? m.price : null, name: m.name, size: m.size, aisle: m.aisle, cost: Math.round(now * n * 100) / 100, packs: n } };
-}
+};
+const pricesFor = i => shelfOf(i.key, J(i.amounts));
 const saveMatch = (key, p, picked = 0) => run('INSERT OR REPLACE INTO matches(key,product_id,picked,name,size,aisle,weight,price,sale,checked_at) VALUES(?,?,?,?,?,?,?,?,?,?)', key, p?.id || null, picked ? 1 : 0, p?.name || '', p?.size || '', p?.aisle || '', p?.weight ? 1 : 0, p?.price || null, p?.sale || null, Date.now());
+// false means the store was disconnected or changed meanwhile, so nothing was saved.
+async function priceItem(k, { key, name, section, amounts }) {
+  const old = get('SELECT * FROM matches WHERE key=?', key); let p = old?.product_id ? await kroger.product(k, k.loc.id, old.product_id) : null;
+  if (!p?.price && !old?.picked) p = await kroger.find(k, k.loc.id, { name, section, amounts });
+  if (S(link()) !== S(k)) return false; const now = get('SELECT * FROM matches WHERE key=?', key); if (now?.picked && now.product_id !== old?.product_id) return true; // someone picked one meanwhile
+  saveMatch(key, p || (old?.picked ? { id: old.product_id, name: old.name, size: old.size } : null), old?.picked); return true;
+}
+// What buying a whole recipe's ingredients would ring up as: full packages, leaving out the staples you always have.
+async function checkout(recipe_id, servings) {
+  const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); const every = gather([{ recipe_id, servings }]), need = every.filter(l => !l.pantry), todo = need.filter(l => !shelfOf(l.key, l.amounts).shelf);
+  await krogerCall(() => Promise.all([0, 1, 2, 3].map(async () => { for (let l; (l = todo.shift());) if (!await priceItem(k, l)) return; })));
+  const lines = need.map(l => ({ key: l.key, name: l.name, amount_text: l.amount_text, ...shelfOf(l.key, l.amounts) })), priced = lines.filter(l => l.shelf?.price);
+  return { lines, total: Math.round(priced.reduce((t, l) => t + l.shelf.cost, 0) * 100) / 100, priced: priced.length, have: every.filter(l => l.pantry).map(l => l.name) };
+}
 let pricing = false, waitUntil = 0;
 // Looks up anything on the list that's new or hasn't been checked in most of a day, one at a time.
 async function refreshPrices() {
   const k = link(); if (pricing || !k?.loc || k.error || Date.now() < waitUntil) return; pricing = true; let news = false;
   try {
-    for (const i of all('SELECT DISTINCT i.key, i.name, i.section FROM items i LEFT JOIN matches m ON m.key=i.key WHERE i.checked_at IS NULL AND (m.key IS NULL OR m.checked_at<?) LIMIT 300', Date.now() - 20 * 3600e3)) {
-      const old = get('SELECT * FROM matches WHERE key=?', i.key); let p = old?.product_id ? await kroger.product(k, k.loc.id, old.product_id) : null;
-      if (!p?.price && !old?.picked) p = kroger.best(await kroger.search(k, k.loc.id, i.name), i.name, i.section);
-      if (S(link()) !== S(k)) return; // disconnected or moved to another store meanwhile
-      saveMatch(i.key, p || (old?.picked ? { id: old.product_id, name: old.name, size: old.size } : null), old?.picked); news = true; await new Promise(r => setTimeout(r, Number(process.env.KROGER_GAP_MS || 250)).unref());
+    for (const i of all('SELECT i.key, i.name, i.section, i.amounts FROM items i LEFT JOIN matches m ON m.key=i.key WHERE i.checked_at IS NULL AND (m.key IS NULL OR m.checked_at<?) GROUP BY i.key LIMIT 300', Date.now() - 20 * 3600e3)) {
+      if (!await priceItem(k, { ...i, amounts: J(i.amounts) })) return; news = true; await new Promise(r => setTimeout(r, Number(process.env.KROGER_GAP_MS || 250)).unref());
     }
   } catch (e) { if (e.kind === 'auth') saveLink({ ...k, error: e.message }); else waitUntil = Date.now() + 15 * 60e3; news = true; console.error('Store prices:', e.message); }
   finally { pricing = false; if (news) changed(); }
@@ -646,9 +658,10 @@ on('POST', '/kroger/store', ({ b }) => tx(() => {
 }));
 on('POST', '/kroger/disconnect', () => tx(() => { saveLink(null); run('DELETE FROM matches'); kroger.forget(); }));
 on('POST', '/kroger/choices', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); return { products: (await krogerCall(() => kroger.search(k, k.loc.id, need(text(b.name, 120), 'Type an item.')))).slice(0, 20).map(({ id, name, size, price, sale }) => ({ id, name, size, price, sale })) }; });
+on('POST', '/kroger/checkout', ({ b }) => { const r = row('recipes', b.id); return checkout(r.id, b.servings ? int(b.servings, 1, 99, null) : null); });
 on('POST', '/kroger/pick', async ({ b }) => { const k = link(); if (!k?.loc) throw new Bad('Pick your store first.'); const p = await krogerCall(() => kroger.product(k, k.loc.id, need(text(b.id, 60), 'Pick a product.'))); if (!p) throw new Bad('Smith’s doesn’t list that product anymore.'); saveMatch(need(text(b.key, 120), 'Pick an item.'), p, 1); });
 
-const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse', '/api/timers', '/api/kroger/connect', '/api/kroger/stores', '/api/kroger/choices']);
+const quiet = new Set(['/api/push/subscribe', '/api/push/unsubscribe', '/api/push/test', '/api/recipes/import', '/api/recipes/parse', '/api/plan/parse', '/api/timers', '/api/kroger/connect', '/api/kroger/stores', '/api/kroger/choices', '/api/kroger/checkout']);
 on('POST', '/push/subscribe', ({ b, actor }) => {
   member(actor); const s = b.subscription; let u; try { u = new URL(s.endpoint); } catch { throw new Bad('This phone sent an invalid notification address.'); }
   if (u.protocol !== 'https:' || !s.keys?.p256dh || !s.keys?.auth) throw new Bad('This phone sent an invalid notification address.');
